@@ -1,0 +1,1 @@
+"""Webui frontend package: mounts src.allgreen.adminui into FastAPI."""

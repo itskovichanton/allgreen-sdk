@@ -1,0 +1,4 @@
+Example publishes this file from materials/paas.
+
+Allgreen reads GET /paas/files on the running service, stores the bytes in S3,
+and shows the names on the service page under Files.

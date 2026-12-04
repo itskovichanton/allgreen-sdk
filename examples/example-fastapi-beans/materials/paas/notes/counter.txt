@@ -1,0 +1,2 @@
+The counter moves from 1 to 100 and back, one step every 10 seconds.
+Stopping it makes the healthcheck warn that the counter moment is overdue.

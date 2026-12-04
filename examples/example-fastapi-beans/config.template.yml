@@ -1,0 +1,28 @@
+# Copy to config.yml for a local run outside Docker.
+# Docker renders config.yml from environment variables (deploy/render_config.py).
+
+app:
+  version: 1.0.0
+  name: allgreen-example
+
+server:
+  host: 0.0.0.0
+  port: 8090
+
+redis:
+  host: localhost
+  port: 6379
+
+adminapi:
+  url: http://localhost:8082
+
+ui:
+  title: Example
+  developer: Anton Itskovich (https://github.com/itskovichanton/)
+
+infra:
+  webui_on: true
+  err_queue_url: ""
+
+dev: {}
+prod: {}

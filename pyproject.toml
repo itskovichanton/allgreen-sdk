@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "allgreen-sdk-beans"
+version = "0.0.1"
+description = "Allgreen SDK for a FastAPI service: health, alerts, files, and the admin UI"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Anton Itskovich", email = "itskovichae@gmail.com" }]
+dependencies = [
+    "ago",
+    "aio-pika",
+    "argon2-cffi",
+    "basicauth",
+    "boto3",
+    "dacite",
+    "dataclasses-json",
+    "event-bus",
+    "fastapi",
+    "flet",
+    "flet-web",
+    "greenletio",
+    "httpx",
+    "imapclient",
+    "numpy",
+    "opyoid",
+    "paprika",
+    "paramiko",
+    "patool",
+    "peewee",
+    "pika",
+    "prometheus-client",
+    "psutil",
+    "py-healthcheck",
+    "pydantic",
+    "python-benedict",
+    "python-dateutil",
+    "python-jose",
+    "python-json-logger",
+    "PyYAML",
+    "redis",
+    "requests",
+    "requests-toolbelt",
+    "retrying",
+    "schedule",
+    "six",
+    "starlette",
+    "urllib3",
+    "uvicorn",
+    "xsdata",
+]
+
+[project.optional-dependencies]
+examples = ["fastcore"]
+
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/allgreen"]
+
+# Keep the ``src`` namespace. The default rewrite would ship ``allgreen``
+# instead of ``src.allgreen``, which is how the SDK and mybootstrap are imported.
+[tool.hatch.build.targets.wheel.sources]
+"src/allgreen" = "src/allgreen"
+
+[tool.hatch.build.targets.sdist]
+exclude = [".vendor", "dist", ".venv"]

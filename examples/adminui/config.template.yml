@@ -1,0 +1,25 @@
+app:
+  version: 1.0.0
+  name: allgreen-adminui
+
+server:
+  host: 127.0.0.1
+  port: 8550
+
+adminapi:
+  url: http://localhost:8082
+
+ui:
+  title: Allgreen
+  developer: Anton Itskovich (https://github.com/itskovichanton/)
+
+loggers:
+  http:
+    backup_count: 7
+    level: INFO
+
+dev: {}
+prod:
+  server:
+    host: 0.0.0.0
+    port: 8550

@@ -1,0 +1,11 @@
+.venv/
+.vendor/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.pyc
+config.yml
+examples/example-fastapi-beans/allgreen-example-*/
+*.sqlite
+*.db
