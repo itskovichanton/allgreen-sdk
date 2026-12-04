@@ -1,0 +1,19 @@
+app:
+  version: 1.0.0
+  name: allgreen-example
+
+server:
+  host: 0.0.0.0
+  port: 8090
+
+redis:
+  host: localhost
+  port: 6379
+
+ui:
+  title: Example
+
+infra:
+  webui_on: true
+
+dev: {}
