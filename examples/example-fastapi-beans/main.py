@@ -1,10 +1,16 @@
+import os
 import sys
 from pathlib import Path
 
 
 def _bootstrap() -> None:
-    """This example's package, plus the SDK checkout when it sits two levels up."""
+    """This example's package, plus the SDK checkout when it sits two levels up.
+
+    config.yml is read from the working directory. A run configuration often
+    starts in the repository root, so switch to this example's directory.
+    """
     here = Path(__file__).resolve().parent
+    os.chdir(here)
     repo = here.parents[1]
     entries = [here]
     if (repo / "src" / "allgreen" / "infra_middleware.py").is_file():

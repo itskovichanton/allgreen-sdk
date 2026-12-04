@@ -9,3 +9,4 @@ config.yml
 examples/example-fastapi-beans/allgreen-example-*/
 *.sqlite
 *.db
+.idea
