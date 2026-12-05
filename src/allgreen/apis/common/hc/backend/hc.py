@@ -124,7 +124,10 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         return True, str(datetime.now() - self._start)
 
     def _logger_idle(self):
-        """Idle time of every logger handed out by LoggerService, in milliseconds."""
+        """Idle time of every logger handed out by LoggerService, in milliseconds.
+
+        A logger with no lines yet counts idle time from the moment it was created.
+        """
         return True, json.dumps(self.logger_service.get_logger_idle(), ensure_ascii=True)
 
     def _outcoming_requests_stats(self):
