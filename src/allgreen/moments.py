@@ -166,9 +166,14 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
 
 
 def _iso(value: datetime.datetime | None) -> str | None:
+    """Wire format: UTC with a trailing Z. Naive values are treated as local wall time."""
     if value is None:
         return None
-    return value.replace(microsecond=0).isoformat()
+    if value.tzinfo is None:
+        local_tz = datetime.datetime.now().astimezone().tzinfo
+        value = value.replace(tzinfo=local_tz)
+    utc = value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return utc.replace(microsecond=0).isoformat() + "Z"
 
 
 def step_status(view: MomentView) -> str:

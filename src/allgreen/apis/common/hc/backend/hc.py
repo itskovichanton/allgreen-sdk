@@ -3,7 +3,7 @@
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone, timezone
 from typing import Protocol, Dict
 
 from healthcheck import HealthCheck
@@ -170,8 +170,15 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         return self._health
 
     def how_are_you(self) -> dict:
-        """Parses run() output into a dict for the HTTP response."""
-        return json.loads(self._health.run()[0])
+        """Parses run() output into a dict for the HTTP response.
+
+        ``now`` is this machine's current instant in UTC, so clients can
+        place every other timestamp in the payload on the same clock.
+        """
+        payload = json.loads(self._health.run()[0])
+        if isinstance(payload, dict):
+            payload["now"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        return payload
 
     def with_retrying(self, _method, _name=None, _bad_after=10, _reset_bad_after_success=True):
         """Decorator that decrements remains and adds a \"service operating normally\" check."""
