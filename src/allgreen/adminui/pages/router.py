@@ -6,6 +6,7 @@ Built-in and product pages register in AppNav (title, route, mount).
 import flet as ft
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 
+from src.allgreen.adminui.pages.checklist import ChecklistPage  # noqa: F401 — tab registration in init
 from src.allgreen.adminui.pages.files import FilesPage  # noqa: F401 — tab registration in init
 from src.allgreen.adminui.pages.login import LoginPage
 from src.allgreen.adminui.pages.logs import LogsPage  # noqa: F401 — tab registration in init
@@ -19,6 +20,7 @@ from src.allgreen.adminui.pages.users import UsersPage  # noqa: F401
 class UiRouter:
     login_page: LoginPage
     main_page: MainPage
+    checklist_page: ChecklistPage  # init registers the Checklist tab in AppNav
     logs_page: LogsPage  # init registers the Logs tab in AppNav
     files_page: FilesPage  # init registers the Files tab in AppNav
     users_page: UsersPage  # init registers Users (admin)

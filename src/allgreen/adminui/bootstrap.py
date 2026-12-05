@@ -16,6 +16,7 @@ from src.allgreen.adminui.logs.mappers.shell import ShellLogMapper  # noqa: F401
 from src.allgreen.adminui.logs.mappers.sql import SqlLogMapper  # noqa: F401
 from src.allgreen.adminui.logs.query import LogQueryService  # noqa: F401
 from src.allgreen.adminui.logs.reader import LogReader  # noqa: F401
+from src.allgreen.adminui.pages.checklist import ChecklistPage  # noqa: F401
 from src.allgreen.adminui.pages.files import FilesPage  # noqa: F401
 from src.allgreen.adminui.pages.login import LoginPage  # noqa: F401
 from src.allgreen.adminui.pages.logs import LogsPage  # noqa: F401
