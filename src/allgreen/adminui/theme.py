@@ -12,8 +12,10 @@ class AppColors:
     text_primary = "#0F172A"
     text_secondary = "#64748B"
     field_fill = "#F1F5F9"
-    accent = "#4F46E5"
-    accent_hover = "#4338CA"
+    # Leaf green from the Allgreen logo. Soft wash is the unselected tab and selection.
+    accent = "#2E9E12"
+    accent_hover = "#247E0E"
+    accent_soft = "#E7F6E3"
     on_accent = "#FFFFFF"
     footer = "black"
 
@@ -37,7 +39,7 @@ def accent_button_style() -> ft.ButtonStyle:
     return ft.ButtonStyle(
         bgcolor={
             ft.ControlState.DEFAULT: AppColors.accent,
-            ft.ControlState.DISABLED: "#C7D2FE",
+            ft.ControlState.DISABLED: "#C8E6C0",
             ft.ControlState.HOVERED: AppColors.accent_hover,
         },
         color=AppColors.on_accent,

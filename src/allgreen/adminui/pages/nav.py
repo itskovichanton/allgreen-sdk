@@ -119,7 +119,7 @@ class AppNav:
             if page.route != r:
                 page.go(r)
 
-        bg = AppColors.accent if selected else "#EEF2FF"
+        bg = AppColors.accent if selected else AppColors.accent_soft
         fg = AppColors.on_accent if selected else AppColors.accent
         return ft.Container(
             padding=ft.Padding.symmetric(horizontal=12, vertical=8),

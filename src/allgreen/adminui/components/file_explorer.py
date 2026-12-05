@@ -13,7 +13,7 @@ from src.allgreen.adminui.theme import AppColors, accent_button_style
 
 _ROW_BORDER = "#E2E8F0"
 _HEADER_BG = "#F8FAFC"
-_SELECTED_BG = "#E0F2FE"
+_SELECTED_BG = AppColors.accent_soft
 _SORT_NAME = "name"
 _SORT_MTIME = "mtime"
 
