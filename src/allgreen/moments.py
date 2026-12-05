@@ -13,6 +13,9 @@ Overdue moments appear in healthcheck (warning or fail when critical=True).
 The schedule is stored on the first ``register`` / ``register_by`` / ``happened``.
 Later calls keep it, so the admin Checklist can change it without the service
 code writing the original value back.
+
+``/healthcheck`` also carries a ``checklists`` section: one card per group of
+moments, with the step status the platform stores and shows.
 """
 import calendar
 import datetime
@@ -46,6 +49,9 @@ class _Moment:
     due_day: int = 1
     due_month: int = 1
     text: str = ""
+    checklist: str = ""
+    checklist_title: str = ""
+    result: str = ""
 
 
 @dataclass
@@ -67,6 +73,9 @@ class MomentView:
     text: str = ""
     deadline: datetime.datetime | None = None
     done_this_period: bool = False
+    checklist: str = ""
+    checklist_title: str = ""
+    result: str = ""
 
 
 def parse_due_at(at: str) -> datetime.time:
@@ -156,6 +165,102 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
     return overdue, deadline, done
 
 
+def _iso(value: datetime.datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.replace(microsecond=0).isoformat()
+
+
+def step_status(view: MomentView) -> str:
+    """``success``, ``waiting``, or ``overdue`` for one moment."""
+    if view.schedule:
+        if view.done_this_period:
+            return "success"
+        if view.overdue:
+            return "overdue"
+        return "waiting"
+    return "overdue" if view.overdue else "success"
+
+
+def step_result(view: MomentView, status: str) -> str:
+    """Outcome text. A string ``extra`` counts only after a send in this period."""
+    if view.result:
+        return view.result
+    if status == "success" and isinstance(view.extra, str):
+        return view.extra
+    return ""
+
+
+def process_status(statuses: list[str]) -> str:
+    """Card status: overdue wins, then done, then running, otherwise waiting."""
+    if any(item == "overdue" for item in statuses):
+        return "overdue"
+    if statuses and all(item == "success" for item in statuses):
+        return "done"
+    if any(item == "success" for item in statuses):
+        return "running"
+    return "waiting"
+
+
+def build_checklists(views: list[MomentView]) -> list[dict]:
+    """Groups moments into the ``checklists`` section of ``/healthcheck``.
+
+    A moment with no checklist name joins the service default group.
+    Values are JSON-safe: no datetime objects.
+    """
+    groups: dict[str, list[MomentView]] = {}
+    titles: dict[str, str] = {}
+    for view in views:
+        key = (view.checklist or "").strip() or "default"
+        groups.setdefault(key, []).append(view)
+        title = (view.checklist_title or "").strip()
+        if title and key not in titles:
+            titles[key] = title
+    cards = []
+    for key, members in groups.items():
+        steps = []
+        for index, view in enumerate(members):
+            status = step_status(view)
+            # A calendar send from another period does not fill today's actual time.
+            # An interval moment always shows its last event.
+            if view.schedule and status != "success":
+                actual = None
+            else:
+                actual = _iso(view.happened_at)
+            steps.append({
+                "name": view.name,
+                "action": view.text or view.name,
+                "kind": "calendar" if view.schedule else "interval",
+                "expected_at": view.due_at or "",
+                "gap_hours": round(float(view.gap_hours or 0), 6),
+                "schedule": view.schedule or "",
+                "due_weekday": int(view.due_weekday or 0),
+                "due_day": int(view.due_day or 1),
+                "due_month": int(view.due_month or 1),
+                "actual_at": actual,
+                "result": step_result(view, status),
+                "status": status,
+                "sort": index,
+            })
+        if not steps:
+            continue
+        actuals = [step["actual_at"] for step in steps if step["status"] == "success" and step["actual_at"]]
+        if actuals:
+            started = min(actuals)
+        elif members[0].schedule and members[0].deadline is not None:
+            started = _iso(members[0].deadline)
+        else:
+            started = None
+        cards.append({
+            "id": key,
+            "title": titles.get(key) or "Checklist",
+            "status": process_status([step["status"] for step in steps]),
+            "started_at": started,
+            "steps": steps,
+        })
+    return cards
+
+
 @bean
 class Moments:
     """Hash ``{app}:moments``. ``register`` creates an old event so health fails until ``happened`` is called."""
@@ -165,7 +270,9 @@ class Moments:
 
     def init(self, **kwargs):
         self._moments = self.rds.make_map(hname="moments", value_class=_Moment)
-        self.healthcheck_uc.get_health().add_check(self._important_moments)
+        health = self.healthcheck_uc.get_health()
+        health.add_check(self._important_moments)
+        health.add_section("checklists", self._checklists_section)
 
     def reset(self, name):
         """Remove a moment from Redis (check no longer participates in health)."""
@@ -196,12 +303,15 @@ class Moments:
         month: int = 1,
         text: str = "",
         critical: bool = False,
+        checklist: str = "",
+        checklist_title: str = "",
     ):
         """Create a calendar moment if missing: a new send is due every day, week, month or year.
 
         ``weekday`` is Monday=0 .. Sunday=6. ``day`` is the day of the month (1–31).
         ``month`` is 1–12 and is used when ``every`` is ``year``. The first call stores
         the schedule; a later ``register_by`` leaves it alone.
+        ``checklist`` groups steps into one card.
         """
         if self._moments.get(name):
             return self._moments.get(name)
@@ -217,6 +327,8 @@ class Moments:
             due_day=day,
             due_month=month,
             text=text or "",
+            checklist=checklist,
+            checklist_title=checklist_title,
         )
 
     @log("moments", _action="notify-happened")
@@ -233,11 +345,15 @@ class Moments:
         due_day: int = 1,
         due_month: int = 1,
         text: str = "",
+        checklist: str = "",
+        checklist_title: str = "",
+        result: str | None = None,
     ):
         """Record that the event occurred now (or at ``when``).
 
-        The gap and the calendar schedule are applied only when the moment does not exist yet.
-        A later call keeps them and only moves ``happened_at``.
+        The gap, the calendar schedule, and the checklist group are applied only when
+        the moment does not exist yet. A later call keeps them, moves ``happened_at``,
+        and replaces ``result`` when one is passed.
         """
         if not when:
             when = datetime.datetime.now()
@@ -250,8 +366,14 @@ class Moments:
             due_day = int(existing.due_day or 1)
             due_month = int(existing.due_month or 1)
             text = existing.text or ""
+            checklist = existing.checklist or ""
+            checklist_title = existing.checklist_title or ""
+            if result is None:
+                result = existing.result or ""
         else:
             gap = next_moment_within_dur_hours
+            if result is None:
+                result = ""
         self._moments.set(
             name,
             _Moment(
@@ -265,6 +387,9 @@ class Moments:
                 due_day=due_day,
                 due_month=due_month,
                 text=text or "",
+                checklist=(checklist or "").strip(),
+                checklist_title=checklist_title or "",
+                result=result or "",
             ),
         )
         return self._moments.get(name)
@@ -303,6 +428,9 @@ class Moments:
             text=moment.text or "",
             deadline=deadline,
             done_this_period=done,
+            checklist=moment.checklist or "",
+            checklist_title=moment.checklist_title or "",
+            result=moment.result or "",
         )
 
     def set_next_within(self, name: str, hours: float):
@@ -354,6 +482,10 @@ class Moments:
         for checker in list(cache):
             if getattr(checker, "__name__", "") == "_important_moments":
                 cache.pop(checker, None)
+
+    def _checklists_section(self):
+        """Healthcheck section: structured cards, beside the pass/fail check."""
+        return build_checklists(self.list_moments())
 
     def _important_moments(self):
         """Healthcheck callback: fresh vs overdue; critical overdue fails health."""

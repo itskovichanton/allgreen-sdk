@@ -21,12 +21,49 @@ class Counter:
     def init(self):
         self.value = 0
         self.running = False
-        self.moments.register(MOMENT, next_moment_within_dur_hours=GAP_HOURS)
+        self.moments.register(
+            MOMENT,
+            next_moment_within_dur_hours=GAP_HOURS,
+        )
+        self.moments.register_by(
+            "kib-packet",
+            every="day",
+            at="09:00",
+            text="Credit history packet sent",
+            checklist="kib-exchange",
+            checklist_title="Scheduled credit-history exchange",
+        )
+        self.moments.register_by(
+            "kib-dropbox",
+            every="day",
+            at="09:05",
+            text="Credit history packet uploaded to Dropbox",
+            checklist="kib-exchange",
+            checklist_title="Scheduled credit-history exchange",
+        )
+        self.moments.register_by(
+            "kib-receipt",
+            every="day",
+            at="09:10",
+            text="Receipt for the credit history packet received",
+            checklist="kib-exchange",
+            checklist_title="Scheduled credit-history exchange",
+        )
+        self.moments.register_by(
+            "kib-reply",
+            every="day",
+            at="09:20",
+            text="Reply for the credit history packet received",
+            checklist="kib-exchange",
+            checklist_title="Scheduled credit-history exchange",
+        )
         self.moments.register_by(
             "kib-files",
             every="day",
             at="13:00",
-            text="Каждый день к 13:00 файлы должны быть отправлены в Бюро Кред Историй",
+            text="Credit history files must be sent by 13:00",
+            checklist="kib-files",
+            checklist_title="Daily bureau file send",
         )
         self._tick()
 
@@ -47,6 +84,9 @@ class Counter:
             MOMENT,
             extra=MESSAGE,
             next_moment_within_dur_hours=GAP_HOURS,
+            checklist="pulse",
+            checklist_title="Counter pulse",
+            result="Counter advanced",
         )
 
     @threaded
