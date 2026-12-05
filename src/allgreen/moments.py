@@ -1,12 +1,20 @@
 """
-Service control "moments" in Redis: an event must recur at least once every N hours.
+Service control "moments" in Redis.
+
+Two kinds:
+
+* interval — the event must happen again within N hours (``register``);
+* calendar — a new send is required every day, week, month or year, by a
+  clock time (``register_by``). A send closes only the period it falls in.
+  Yesterday's send does not count today.
 
 Overdue moments appear in healthcheck (warning or fail when critical=True).
 
-``next_moment_within_dur_hours`` is stored on the first ``register`` / ``happened``.
-Later calls keep that gap, so the admin Checklist can change it without the
-service code writing the original value back.
+The schedule is stored on the first ``register`` / ``register_by`` / ``happened``.
+Later calls keep it, so the admin Checklist can change it without the service
+code writing the original value back.
 """
+import calendar
 import datetime
 import json
 from dataclasses import dataclass
@@ -20,14 +28,24 @@ from src.mybootstrap_mvc_itskovichanton.exceptions import CoreException, ERR_REA
 from src.allgreen.apis.common.hc.backend.hc import HealthCheckUsecase, warn
 
 
+# Calendar period closed by one send. Empty schedule means an interval moment.
+SCHEDULES = ("day", "week", "month", "year")
+
+
 @dataclass
 class _Moment:
-    """One registered event: when it last happened, severity, and allowed gap."""
+    """One registered event: when it last happened, and either a gap or a calendar deadline."""
 
     critical: bool = False
     happened_at: datetime = datetime.datetime.now()
     extra: any = None
     next_moment_within_dur_hours: float = 24
+    schedule: str = ""
+    due_at: str = ""
+    due_weekday: int = 0
+    due_day: int = 1
+    due_month: int = 1
+    text: str = ""
 
 
 @dataclass
@@ -41,6 +59,101 @@ class MomentView:
     overdue: bool
     waited: datetime.timedelta
     extra: any = None
+    schedule: str = ""
+    due_at: str = ""
+    due_weekday: int = 0
+    due_day: int = 1
+    due_month: int = 1
+    text: str = ""
+    deadline: datetime.datetime | None = None
+    done_this_period: bool = False
+
+
+def parse_due_at(at: str) -> datetime.time:
+    """``HH:MM`` or ``HH:MM:SS`` as a clock time."""
+    parts = (at or "").strip().split(":")
+    if len(parts) not in (2, 3):
+        raise CoreException(message="Time must be HH:MM or HH:MM:SS", reason=ERR_REASON_VALIDATION)
+    try:
+        nums = [int(p) for p in parts]
+    except ValueError:
+        raise CoreException(message="Time must be HH:MM or HH:MM:SS", reason=ERR_REASON_VALIDATION) from None
+    hour, minute = nums[0], nums[1]
+    second = nums[2] if len(nums) == 3 else 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        raise CoreException(message="Time must be a real clock time", reason=ERR_REASON_VALIDATION)
+    return datetime.time(hour, minute, second)
+
+
+def validate_schedule(every: str, at: str, weekday: int, day: int, month: int):
+    """Normalize a calendar deadline. Weekday is Monday=0 .. Sunday=6."""
+    every = (every or "").strip().lower()
+    if every not in SCHEDULES:
+        raise CoreException(
+            message="Schedule must be day, week, month or year",
+            reason=ERR_REASON_VALIDATION,
+        )
+    clock = parse_due_at(at)
+    try:
+        weekday, day, month = int(weekday), int(day), int(month)
+    except (TypeError, ValueError):
+        raise CoreException(message="Weekday, day and month must be numbers", reason=ERR_REASON_VALIDATION) from None
+    if not 0 <= weekday <= 6:
+        raise CoreException(message="Weekday must be 0 (Monday) through 6 (Sunday)", reason=ERR_REASON_VALIDATION)
+    if not 1 <= day <= 31:
+        raise CoreException(message="Day of month must be 1 through 31", reason=ERR_REASON_VALIDATION)
+    if not 1 <= month <= 12:
+        raise CoreException(message="Month must be 1 through 12", reason=ERR_REASON_VALIDATION)
+    return every, clock.strftime("%H:%M:%S"), weekday, day, month
+
+
+def period_deadline(
+    now: datetime.datetime,
+    every: str,
+    due_at: str,
+    weekday: int,
+    day: int,
+    month: int,
+) -> datetime.datetime:
+    """Clock deadline that belongs to the calendar period containing ``now``."""
+    clock = parse_due_at(due_at)
+    if every == "day":
+        return now.replace(hour=clock.hour, minute=clock.minute, second=clock.second, microsecond=0)
+    if every == "week":
+        monday = now.date() - datetime.timedelta(days=now.weekday())
+        target = monday + datetime.timedelta(days=int(weekday))
+        return datetime.datetime.combine(target, clock)
+    if every == "month":
+        dom = min(int(day), calendar.monthrange(now.year, now.month)[1])
+        return datetime.datetime(now.year, now.month, dom, clock.hour, clock.minute, clock.second)
+    dom = min(int(day), calendar.monthrange(now.year, int(month))[1])
+    return datetime.datetime(now.year, int(month), dom, clock.hour, clock.minute, clock.second)
+
+
+def same_period(left: datetime.datetime, right: datetime.datetime, every: str) -> bool:
+    """True when both timestamps fall in the one day, week, month or year."""
+    if every == "day":
+        return left.date() == right.date()
+    if every == "week":
+        return left.isocalendar()[:2] == right.isocalendar()[:2]
+    if every == "month":
+        return (left.year, left.month) == (right.year, right.month)
+    return left.year == right.year
+
+
+def calendar_status(now: datetime.datetime, moment: _Moment):
+    """Whether this period still needs its own send.
+
+    Before the deadline the moment is on time even with no send yet.
+    After the deadline it is overdue until a send lands in this same period.
+    A send from the previous period does not count.
+    """
+    deadline = period_deadline(
+        now, moment.schedule, moment.due_at, moment.due_weekday, moment.due_day, moment.due_month
+    )
+    done = same_period(moment.happened_at, now, moment.schedule)
+    overdue = now > deadline and not done
+    return overdue, deadline, done
 
 
 @bean
@@ -71,16 +184,74 @@ class Moments:
                 when=datetime.datetime.now() - datetime.timedelta(days=1000),
             )
 
+    @log("register-by", _action="notify-happened")
+    def register_by(
+        self,
+        name,
+        *,
+        every: str = "day",
+        at: str = "13:00",
+        weekday: int = 0,
+        day: int = 1,
+        month: int = 1,
+        text: str = "",
+        critical: bool = False,
+    ):
+        """Create a calendar moment if missing: a new send is due every day, week, month or year.
+
+        ``weekday`` is Monday=0 .. Sunday=6. ``day`` is the day of the month (1–31).
+        ``month`` is 1–12 and is used when ``every`` is ``year``. The first call stores
+        the schedule; a later ``register_by`` leaves it alone.
+        """
+        if self._moments.get(name):
+            return self._moments.get(name)
+        every, due_at, weekday, day, month = validate_schedule(every, at, weekday, day, month)
+        return self.happened(
+            name,
+            extra=text or None,
+            when=datetime.datetime.now() - datetime.timedelta(days=1000),
+            critical=critical,
+            schedule=every,
+            due_at=due_at,
+            due_weekday=weekday,
+            due_day=day,
+            due_month=month,
+            text=text or "",
+        )
+
     @log("moments", _action="notify-happened")
-    def happened(self, name, extra=None, next_moment_within_dur_hours=24, when=None, critical=False):
+    def happened(
+        self,
+        name,
+        extra=None,
+        next_moment_within_dur_hours=24,
+        when=None,
+        critical=False,
+        schedule: str = "",
+        due_at: str = "",
+        due_weekday: int = 0,
+        due_day: int = 1,
+        due_month: int = 1,
+        text: str = "",
+    ):
         """Record that the event occurred now (or at ``when``).
 
-        ``next_moment_within_dur_hours`` is applied only when the moment does not exist yet.
+        The gap and the calendar schedule are applied only when the moment does not exist yet.
+        A later call keeps them and only moves ``happened_at``.
         """
         if not when:
             when = datetime.datetime.now()
         existing = self._moments.get(name)
-        gap = existing.next_moment_within_dur_hours if existing is not None else next_moment_within_dur_hours
+        if existing is not None:
+            gap = existing.next_moment_within_dur_hours
+            schedule = existing.schedule or ""
+            due_at = existing.due_at or ""
+            due_weekday = int(existing.due_weekday or 0)
+            due_day = int(existing.due_day or 1)
+            due_month = int(existing.due_month or 1)
+            text = existing.text or ""
+        else:
+            gap = next_moment_within_dur_hours
         self._moments.set(
             name,
             _Moment(
@@ -88,29 +259,51 @@ class Moments:
                 critical=critical,
                 next_moment_within_dur_hours=gap,
                 happened_at=when,
+                schedule=schedule or "",
+                due_at=due_at or "",
+                due_weekday=due_weekday,
+                due_day=due_day,
+                due_month=due_month,
+                text=text or "",
             ),
         )
         return self._moments.get(name)
 
     def list_moments(self) -> list[MomentView]:
-        """Every stored moment, with whether it is already past its allowed gap."""
+        """Every stored moment, with whether it is already overdue."""
         now = datetime.datetime.now()
         rows = []
         for name, moment in sorted(self._moments.get_all().items(), key=lambda item: item[0]):
-            gap = float(moment.next_moment_within_dur_hours or 0)
-            waited = now - moment.happened_at
-            rows.append(
-                MomentView(
-                    name=name,
-                    happened_at=moment.happened_at,
-                    gap_hours=gap,
-                    critical=bool(moment.critical),
-                    overdue=waited > datetime.timedelta(hours=gap),
-                    waited=waited,
-                    extra=moment.extra,
-                )
-            )
+            rows.append(self._view(name, moment, now))
         return rows
+
+    def _view(self, name: str, moment: _Moment, now: datetime.datetime) -> MomentView:
+        gap = float(moment.next_moment_within_dur_hours or 0)
+        waited = now - moment.happened_at
+        schedule = moment.schedule or ""
+        deadline = None
+        done = False
+        if schedule:
+            overdue, deadline, done = calendar_status(now, moment)
+        else:
+            overdue = waited > datetime.timedelta(hours=gap)
+        return MomentView(
+            name=name,
+            happened_at=moment.happened_at,
+            gap_hours=gap,
+            critical=bool(moment.critical),
+            overdue=overdue,
+            waited=waited,
+            extra=moment.extra,
+            schedule=schedule,
+            due_at=moment.due_at or "",
+            due_weekday=int(moment.due_weekday or 0),
+            due_day=int(moment.due_day or 1),
+            due_month=int(moment.due_month or 1),
+            text=moment.text or "",
+            deadline=deadline,
+            done_this_period=done,
+        )
 
     def set_next_within(self, name: str, hours: float):
         """Replace the allowed gap. The last event time stays, so the due time is recalculated."""
@@ -121,6 +314,33 @@ class Moments:
         if moment is None:
             raise CoreException(message=f"Moment '{name}' is not registered", reason=ERR_REASON_VALIDATION)
         moment.next_moment_within_dur_hours = hours
+        self._moments.set(name, moment)
+        self._drop_health_cache()
+        return moment
+
+    def set_schedule(
+        self,
+        name: str,
+        *,
+        every: str,
+        at: str,
+        weekday: int = 0,
+        day: int = 1,
+        month: int = 1,
+        text: str | None = None,
+    ):
+        """Replace the calendar deadline. The last send stays in its own period."""
+        moment = self._moments.get(name)
+        if moment is None:
+            raise CoreException(message=f"Moment '{name}' is not registered", reason=ERR_REASON_VALIDATION)
+        every, due_at, weekday, day, month = validate_schedule(every, at, weekday, day, month)
+        moment.schedule = every
+        moment.due_at = due_at
+        moment.due_weekday = weekday
+        moment.due_day = day
+        moment.due_month = month
+        if text is not None:
+            moment.text = text
         self._moments.set(name, moment)
         self._drop_health_cache()
         return moment
@@ -142,10 +362,24 @@ class Moments:
         oks = []
         warning_mode = True
         for name, m in self._moments.get_all().items():
-            max_dur = datetime.timedelta(hours=m.next_moment_within_dur_hours)
-            last = now - m.happened_at
             if m.critical:
                 warning_mode = False
+            if m.schedule:
+                view = self._view(name, m, now)
+                label = m.text or name
+                if view.overdue:
+                    problems.append(
+                        {f"{label}: no new send by {view.deadline} (last at {m.happened_at})": m.extra}
+                    )
+                elif view.done_this_period:
+                    oks.append({f"{label}: sent this {m.schedule} at {m.happened_at}": m.extra})
+                else:
+                    oks.append(
+                        {f"{label}: due {view.deadline}; the last send at {m.happened_at} does not cover this {m.schedule}": m.extra}
+                    )
+                continue
+            max_dur = datetime.timedelta(hours=m.next_moment_within_dur_hours)
+            last = now - m.happened_at
             if last > max_dur:
                 problems.append(
                     {f"Event '{name}' last occurred at {m.happened_at}, {human(last)} ago > {max_dur}": m.extra}

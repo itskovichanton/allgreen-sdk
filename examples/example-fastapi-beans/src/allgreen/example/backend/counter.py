@@ -22,6 +22,12 @@ class Counter:
         self.value = 0
         self.running = False
         self.moments.register(MOMENT, next_moment_within_dur_hours=GAP_HOURS)
+        self.moments.register_by(
+            "kib-files",
+            every="day",
+            at="13:00",
+            text="Каждый день к 13:00 файлы должны быть отправлены в Бюро Кред Историй",
+        )
         self._tick()
 
     def start(self, _call=None) -> dict:
