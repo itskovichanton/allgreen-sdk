@@ -3,20 +3,20 @@
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone, timezone
+from datetime import datetime, timezone
 from typing import Protocol, Dict
 
 from healthcheck import HealthCheck
 from requests import Session
 from src.mybootstrap_core_itskovichanton.logger import LoggerService
-
-from src.allgreen.apis.common.hc.backend.logger_idle import LoggerIdleLimits
 from src.mybootstrap_core_itskovichanton.redis_service import RedisService
 from src.mybootstrap_core_itskovichanton.shell import ShellService
 from src.mybootstrap_core_itskovichanton.utils import get_method_name, to_dict_deep, check_url_availability_by_url
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 from src.mybootstrap_mvc_fastapi_itskovichanton.middleware_stats import StatsHolder
 from src.mybootstrap_mvc_itskovichanton.exceptions import CoreException
+
+from src.allgreen.apis.common.hc.backend.logger_idle import LoggerIdleLimits
 
 
 @dataclass
@@ -230,8 +230,8 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         def _hc():
             remains = get_tryings().remains
             passed = remains > 0
-            return (passed, f"Service operating normally. {remains} failure(s) until bad state"
-            if passed else f"Too many failures while running the service")
+            return (passed, warn(f"Service operating normally. {remains} failure(s) until bad state"
+                                 if passed else f"Too many failures while running the service"))
 
         _hc.__name__ = _name
         self._health.add_check(_hc)
