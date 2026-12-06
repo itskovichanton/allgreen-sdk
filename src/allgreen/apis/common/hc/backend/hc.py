@@ -9,6 +9,8 @@ from typing import Protocol, Dict
 from healthcheck import HealthCheck
 from requests import Session
 from src.mybootstrap_core_itskovichanton.logger import LoggerService
+
+from src.allgreen.apis.common.hc.backend.logger_idle import LoggerIdleLimits
 from src.mybootstrap_core_itskovichanton.redis_service import RedisService
 from src.mybootstrap_core_itskovichanton.shell import ShellService
 from src.mybootstrap_core_itskovichanton.utils import get_method_name, to_dict_deep, check_url_availability_by_url
@@ -99,6 +101,7 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
     redis_service: RedisService
     shell_service: ShellService
     logger_service: LoggerService
+    logger_idle_limits: LoggerIdleLimits
     http_middleware_stats: StatsHolder
 
     def init(self, **kwargs):
@@ -124,11 +127,23 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         return True, str(datetime.now() - self._start)
 
     def _logger_idle(self):
-        """Idle time of every logger handed out by LoggerService, in milliseconds.
+        """Idle time of every logger handed out by LoggerService.
 
+        ``idle_too_long`` is true when the silence is past that logger's limit
+        (5 minutes unless the Logs page saved another value, in seconds).
         A logger with no lines yet counts idle time from the moment it was created.
         """
-        return True, json.dumps(self.logger_service.get_logger_idle(), ensure_ascii=True)
+        rows = {}
+        too_long = False
+        for name, idle_ms in self.logger_service.get_logger_idle().items():
+            limit_sec = self.logger_idle_limits.limit_sec(name)
+            late = int(idle_ms) > limit_sec * 1000
+            too_long = too_long or late
+            rows[name] = {"idle_ms": int(idle_ms), "limit_sec": limit_sec, "idle_too_long": late}
+        payload = json.dumps(rows, ensure_ascii=True)
+        if too_long:
+            payload = warn(payload)
+        return True, payload
 
     def _outcoming_requests_stats(self):
         a = {session_name: {'stats_by_url': {url: v.summary() for url, v in stats.stats.items()},

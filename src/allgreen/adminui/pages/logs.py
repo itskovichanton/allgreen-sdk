@@ -4,9 +4,13 @@ import asyncio
 from datetime import datetime, timezone
 
 import flet as ft
+from src.mybootstrap_core_itskovichanton.logger import LoggerService
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
+from src.mybootstrap_mvc_itskovichanton.exceptions import CoreException
 
 from src.allgreen.adminui.components.log_table import LogTable
+from src.allgreen.apis.common.hc.backend.hc import HealthCheckUsecase
+from src.allgreen.apis.common.hc.backend.logger_idle import LoggerIdleLimits
 from src.allgreen.adminui.logs.models import ColumnDef, LogQuery
 from src.allgreen.adminui.logs.query import LogQueryService
 from src.allgreen.adminui.pages.nav import AppNav
@@ -43,6 +47,9 @@ class LogsPage:
     app_shell: AppShell
     app_nav: AppNav
     log_query: LogQueryService
+    logger_service: LoggerService
+    logger_idle_limits: LoggerIdleLimits
+    healthcheck_uc: HealthCheckUsecase
 
     def init(self, **kwargs):
         self.app_nav.register(
@@ -181,11 +188,88 @@ class LogsPage:
 
         search_btn.on_click = lambda e: asyncio.create_task(_on_search(e))
 
+        idle_status = ft.Text("", size=13, color=AppColors.text_secondary)
+        idle_host = ft.Column(spacing=8)
+
+        def _drop_idle_cache() -> None:
+            health = self.healthcheck_uc.get_health()
+            cache = getattr(health, "cache", None)
+            if not isinstance(cache, dict):
+                return
+            for checker in list(cache):
+                if getattr(checker, "__name__", "") == "_logger_idle":
+                    cache.pop(checker, None)
+
+        def _paint_idle() -> None:
+            idle_host.controls.clear()
+            idle = self.logger_service.get_logger_idle()
+            if not idle:
+                idle_host.controls.append(
+                    ft.Text("Логгеров ещё нет.", size=13, color=AppColors.text_secondary)
+                )
+                return
+            for name in idle:
+                field = ft.TextField(
+                    label="Секунды",
+                    value=str(self.logger_idle_limits.limit_sec(name)),
+                    width=120,
+                    keyboard_type=ft.KeyboardType.NUMBER,
+                    input_filter=ft.NumbersOnlyInputFilter(),
+                    filled=True,
+                    bgcolor=AppColors.field_fill,
+                    border_color=ft.Colors.TRANSPARENT,
+                    focused_border_color=AppColors.accent,
+                    border_radius=12,
+                    color=AppColors.text_primary,
+                )
+
+                def save(_event, logger_name=name, seconds_field=field):
+                    try:
+                        raw = (seconds_field.value or "").strip()
+                        saved = self.logger_idle_limits.set_limit(logger_name, int(raw) if raw else 0)
+                        _drop_idle_cache()
+                        idle_status.value = f"Сохранено для {logger_name}: {saved} с."
+                        idle_status.color = AppColors.text_secondary
+                        _paint_idle()
+                    except (CoreException, ValueError) as ex:
+                        idle_status.value = getattr(ex, "message", None) or str(ex)
+                        idle_status.color = "#B91C1C"
+                    page.update()
+
+                idle_host.controls.append(
+                    ft.Row(
+                        spacing=10,
+                        wrap=True,
+                        vertical_alignment=ft.CrossAxisAlignment.END,
+                        controls=[
+                            ft.Text(name, size=14, color=AppColors.text_primary, width=280),
+                            field,
+                            ft.FilledButton("Save", height=48, style=accent_button_style(), on_click=save),
+                        ],
+                    )
+                )
+
+        _paint_idle()
+
         body = ft.Column(
             expand=True,
             spacing=12,
+            scroll=ft.ScrollMode.AUTO,
             controls=[
                 ft.Text("Logs", size=22, weight=ft.FontWeight.W_700, color=AppColors.text_primary),
+                ft.Text(
+                    "Максимально допустимый простой (сек)",
+                    size=16,
+                    weight=ft.FontWeight.W_600,
+                    color=AppColors.text_primary,
+                ),
+                ft.Text(
+                    "Дольше этого логгер в healthcheck помечается как слишком долгий простой. По умолчанию 300.",
+                    size=13,
+                    color=AppColors.text_secondary,
+                ),
+                idle_host,
+                idle_status,
                 ft.Row(
                     spacing=10,
                     wrap=True,
