@@ -137,6 +137,10 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         too_long = False
         for name, idle_ms in self.logger_service.get_logger_idle().items():
             limit_sec = self.logger_idle_limits.limit_sec(name)
+            # A logger that has never emitted, and whose start time is unknown, is not late.
+            if idle_ms is None:
+                rows[name] = {"idle_ms": None, "limit_sec": limit_sec, "idle_too_long": False}
+                continue
             late = int(idle_ms) > limit_sec * 1000
             too_long = too_long or late
             rows[name] = {"idle_ms": int(idle_ms), "limit_sec": limit_sec, "idle_too_long": late}
