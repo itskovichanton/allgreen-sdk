@@ -38,9 +38,10 @@ class _HttpLogExclusions(set):
         return False
 
 
-# Admin UI HTTP: /webui API plus the Flet shell mounted at /.
+# Admin UI, healthcheck, and /paas (materials hosting). Not product traffic.
 # / is exact only — startswith("/") would hide every request.
-_ADMIN_HTTP_PATHS = _HttpLogExclusions({
+# HTTP_LOG_EXCLUSIONS is the name other services import.
+HTTP_LOG_EXCLUSIONS = _HttpLogExclusions({
     "/healthcheck",
     "/paas",
     "/webui",
@@ -132,7 +133,7 @@ class InfraFastAPISupport:
         fast_api.add_middleware(HTTPLoggingMiddleware,
                                 encoding="utf-8",
                                 on_request=self._on_request_processed,
-                                excluded_paths=_ADMIN_HTTP_PATHS,
+                                excluded_paths=HTTP_LOG_EXCLUSIONS,
                                 logger=self.logger_service.get_file_logger("http"))
 
     def mount_ui(self, fast_api: FastAPI) -> None:

@@ -59,6 +59,7 @@ class OutgoingHttpLogMapper:
         }
 
     def include_row(self, mapped: dict[str, str]) -> bool:
-        """Hide internal URLs (healthcheck / webui / assets)."""
-        return (not contains_any(mapped.get("url") or "",
-                                 ["healthcheck", "webui", "assets"]))
+        """Hide internal URLs (healthcheck / webui / assets / paas)."""
+        return not contains_any(
+            mapped.get("url") or "", ["healthcheck", "webui", "assets", "/paas"]
+        )
