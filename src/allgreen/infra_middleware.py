@@ -15,6 +15,7 @@ from starlette.middleware.cors import CORSMiddleware
 from src.allgreen.apis.common.hc.frontend.support import HealthcheckFastAPISupport
 from src.allgreen.apis.common.paas.frontend.support import PaasFastAPISupport
 from src.allgreen.err_sink import ErrSink
+from src.allgreen.greeny import GreenyAccount
 from src.allgreen.lifecycle import Lifecycle
 
 
@@ -44,6 +45,7 @@ class InfraFastAPISupport:
     err_sink: ErrSink
     action_runner: ActionRunner
     lc: Lifecycle
+    greeny: GreenyAccount
 
     def init(self, **kwargs):
         self._ui_mounted_apps: set[int] = set()

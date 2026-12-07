@@ -5,10 +5,12 @@ from typing import Any
 from greenletio import await_
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 from src.mybootstrap_mvc_itskovichanton.pipeline import Action, ActionRunner
-from src.mybootstrap_pyauth_itskovichanton.entities import Caller
+from src.mybootstrap_pyauth_itskovichanton.backend.auth import Authentificator
+from src.mybootstrap_pyauth_itskovichanton.entities import AuthArgs, Caller
 from src.mybootstrap_pyauth_itskovichanton.frontend.controller import GetUserAction, CheckCallerRoleAction
 
 from src.allgreen.apis.common.hc.backend.hc import HealthCheckUsecase
+from src.allgreen.greeny import GreenyAccount
 
 
 @bean
@@ -41,12 +43,23 @@ class HealthCheckController:
     healthcheck_set_failed_action: HealthCheckSetFailedAction
     action_runner: ActionRunner
     get_user_action: GetUserAction
+    auther: Authentificator
+    greeny: GreenyAccount
 
     def _validate(self, caller: Caller):
-        """When check_caller_role is on, requires the doctor role on the caller session."""
-        if self.check_caller_role:
+        """When check_caller_role is on, requires the doctor role.
+
+        Basic auth logs in with the password. A stored session is not required:
+        those expire, the Greeny password does not.
+        """
+        if not self.check_caller_role:
+            return
+        args = caller.auth_args if caller else None
+        if args and args.username and args.password and not args.session_token:
+            session = self.auther.login(AuthArgs(username=args.username, password=args.password))
+        else:
             session = self.get_user_action.run(caller)
-            CheckCallerRoleAction(required_role="doctor", fail_msg="Insufficient permissions").run(session)
+        CheckCallerRoleAction(required_role="doctor", fail_msg="Insufficient permissions").run(session)
 
     async def check_health(self, caller: Caller):
         """Returns the healthcheck dict for GET /healthcheck."""

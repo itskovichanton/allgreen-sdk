@@ -10,6 +10,7 @@ from src.mybootstrap_pyauth_itskovichanton.entities import User as Account
 from src.allgreen.adminui.infra.password import Md5PasswordValidator
 from src.allgreen.adminui.repo.user import PeeweeUserRepoImpl
 from src.allgreen.adminui.roles import ALL_ROLES, ROLE_MANAGER
+from src.allgreen.greeny import GREENY_USERNAME
 
 
 @dataclass
@@ -89,6 +90,8 @@ class UsersUseCaseImpl(UsersUseCase):
         username = (username or "").strip()
         if not username:
             raise CoreException(message="Enter a username", reason=ERR_REASON_VALIDATION)
+        if username == GREENY_USERNAME:
+            raise CoreException(message="Greeny is the healthcheck account and cannot be deleted", reason=ERR_REASON_VALIDATION)
         if actor_username and username == actor_username:
             raise CoreException(message="You cannot delete your own account", reason=ERR_REASON_VALIDATION)
         if not self.user_repo.delete(username):
