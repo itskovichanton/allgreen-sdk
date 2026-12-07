@@ -52,6 +52,7 @@ class _Moment:
     checklist: str = ""
     checklist_title: str = ""
     result: str = ""
+    ok: bool = True
 
 
 @dataclass
@@ -76,6 +77,7 @@ class MomentView:
     checklist: str = ""
     checklist_title: str = ""
     result: str = ""
+    ok: bool = True
 
 
 def parse_due_at(at: str) -> datetime.time:
@@ -177,7 +179,13 @@ def _iso(value: datetime.datetime | None) -> str | None:
 
 
 def step_status(view: MomentView) -> str:
-    """``success``, ``waiting``, or ``overdue`` for one moment."""
+    """``success``, ``waiting``, ``overdue``, or ``error`` for one moment.
+
+    ``error`` is the last recorded outcome: a feed that was not obtained stays
+    failed even when the attempt itself was recent.
+    """
+    if not view.ok:
+        return "error"
     if view.schedule:
         if view.done_this_period:
             return "success"
@@ -197,7 +205,9 @@ def step_result(view: MomentView, status: str) -> str:
 
 
 def process_status(statuses: list[str]) -> str:
-    """Card status: overdue wins, then done, then running, otherwise waiting."""
+    """Card status: error wins, then overdue, then done, then running, otherwise waiting."""
+    if any(item == "error" for item in statuses):
+        return "error"
     if any(item == "overdue" for item in statuses):
         return "overdue"
     if statuses and all(item == "success" for item in statuses):
@@ -353,12 +363,16 @@ class Moments:
         checklist: str = "",
         checklist_title: str = "",
         result: str | None = None,
+        ok: bool = True,
     ):
         """Record that the event occurred now (or at ``when``).
 
         The gap, the calendar schedule, and the checklist group are applied only when
         the moment does not exist yet. A later call keeps them, moves ``happened_at``,
         and replaces ``result`` when one is passed.
+
+        ``ok=False`` marks this attempt as a failure. The checklist step stays
+        ``error`` until a later call records success.
         """
         if not when:
             when = datetime.datetime.now()
@@ -395,6 +409,7 @@ class Moments:
                 checklist=(checklist or "").strip(),
                 checklist_title=checklist_title or "",
                 result=result or "",
+                ok=bool(ok),
             ),
         )
         return self._moments.get(name)
@@ -436,6 +451,7 @@ class Moments:
             checklist=moment.checklist or "",
             checklist_title=moment.checklist_title or "",
             result=moment.result or "",
+            ok=bool(moment.ok),
         )
 
     def set_next_within(self, name: str, hours: float):
@@ -501,6 +517,10 @@ class Moments:
         for name, m in self._moments.get_all().items():
             if m.critical:
                 warning_mode = False
+            if not m.ok:
+                label = m.text or name
+                problems.append({f"Event '{label}' failed at {m.happened_at}": m.extra or m.result})
+                continue
             if m.schedule:
                 view = self._view(name, m, now)
                 label = m.text or name
