@@ -12,11 +12,66 @@ from src.mybootstrap_mvc_itskovichanton.pipeline import ActionRunner
 from src.mybootstrap_mvc_itskovichanton.result_presenter import ResultPresenter
 from starlette.middleware.cors import CORSMiddleware
 
+from src.allgreen.adminui.frontend.paths import (
+    PATH_FILE_DOWNLOAD,
+    PATH_LOGIN,
+    PATH_PRODUCT_JS,
+    PATH_PRODUCT_LOGO,
+)
 from src.allgreen.apis.common.hc.frontend.support import HealthcheckFastAPISupport
 from src.allgreen.apis.common.paas.frontend.support import PaasFastAPISupport
 from src.allgreen.err_sink import ErrSink
 from src.allgreen.greeny import GreenyAccount
 from src.allgreen.lifecycle import Lifecycle
+
+
+class _HttpLogExclusions(set):
+    """Paths omitted from the http log. Each entry covers that path and everything under it."""
+
+    def __contains__(self, item) -> bool:
+        path = item if isinstance(item, str) else str(item)
+        if len(path) > 1:
+            path = path.rstrip("/")
+        for excluded in set.__iter__(self):
+            if path == excluded or path.startswith(excluded + "/"):
+                return True
+        return False
+
+
+# Admin UI HTTP: /webui API plus the Flet shell mounted at /.
+# / is exact only — startswith("/") would hide every request.
+_ADMIN_HTTP_PATHS = _HttpLogExclusions({
+    "/healthcheck",
+    "/webui",
+    PATH_LOGIN,
+    PATH_PRODUCT_LOGO,
+    PATH_PRODUCT_JS,
+    PATH_FILE_DOWNLOAD,
+    "/",
+    "/ws",
+    "/upload",
+    "/oauth_callback",
+    "/main",
+    "/logs",
+    "/checklist",
+    "/files",
+    "/users",
+    "/misc",
+    "/assets",
+    "/icons",
+    "/canvaskit",
+    "/pyodide",
+    "/flutter.js",
+    "/flutter_bootstrap.js",
+    "/flutter_service_worker.js",
+    "/main.dart.js",
+    "/favicon.png",
+    "/manifest.json",
+    "/version.json",
+    "/python.js",
+    "/python-worker.js",
+    "/index.html",
+})
 
 
 def _calc_key(r):
@@ -76,6 +131,7 @@ class InfraFastAPISupport:
         fast_api.add_middleware(HTTPLoggingMiddleware,
                                 encoding="utf-8",
                                 on_request=self._on_request_processed,
+                                excluded_paths=_ADMIN_HTTP_PATHS,
                                 logger=self.logger_service.get_file_logger("http"))
 
     def mount_ui(self, fast_api: FastAPI) -> None:
