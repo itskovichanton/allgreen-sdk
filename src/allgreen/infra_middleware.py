@@ -38,9 +38,9 @@ class _HttpLogExclusions(set):
         return False
 
 
-# Admin UI and platform routes. /paas is service material hosting, not product traffic.
+# Admin UI HTTP: /webui API plus the Flet shell mounted at /.
 # / is exact only — startswith("/") would hide every request.
-HTTP_LOG_EXCLUSIONS = _HttpLogExclusions({
+_ADMIN_HTTP_PATHS = _HttpLogExclusions({
     "/healthcheck",
     "/paas",
     "/webui",
