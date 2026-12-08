@@ -5,9 +5,9 @@ from typing import Protocol
 
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 from src.mybootstrap_mvc_itskovichanton.exceptions import CoreException, ERR_REASON_VALIDATION
+from src.mybootstrap_pyauth_itskovichanton.backend.auth import PasswordValidator
 from src.mybootstrap_pyauth_itskovichanton.entities import User as Account
 
-from src.allgreen.adminui.infra.password import Md5PasswordValidator
 from src.allgreen.adminui.repo.user import PeeweeUserRepoImpl
 from src.allgreen.adminui.roles import ALL_ROLES, ROLE_MANAGER
 from src.allgreen.greeny import GREENY_USERNAME
@@ -37,7 +37,7 @@ class UsersUseCase(Protocol):
 @bean
 class UsersUseCaseImpl(UsersUseCase):
     user_repo: PeeweeUserRepoImpl
-    password_validator: Md5PasswordValidator
+    password_validator: PasswordValidator
 
     def list_users(self) -> list[Account]:
         rows = self.user_repo.list_all()

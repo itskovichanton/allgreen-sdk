@@ -84,7 +84,7 @@ def _calc_key(r):
                                      str(r['response']['body'])]), limit=1000))
 
 
-@bean(webui_on=("infra.webui_on", bool, False))
+@bean(webui_on=("infra.webui_on", bool, True))
 class InfraFastAPISupport:
     """
     Shared infra FastAPI: healthcheck, errors, CORS, HTTP logging, webui admin.
