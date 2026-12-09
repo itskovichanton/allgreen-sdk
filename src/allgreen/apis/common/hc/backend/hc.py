@@ -200,10 +200,16 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
 
         ``now`` is this machine's current instant in UTC, so clients can
         place every other timestamp in the payload on the same clock.
+        ``timezone`` is the IANA zone of this machine (or ``+HH:MM`` when
+        the name cannot be resolved). Checklist clocks are wall time in
+        that zone, not in the viewer's zone.
         """
+        from src.allgreen.moments import stand_timezone
+
         payload = json.loads(self._health.run()[0])
         if isinstance(payload, dict):
             payload["now"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            payload["timezone"] = stand_timezone()
         return payload
 
     def with_retrying(self, _method, _name=None, _bad_after=10, _reset_bad_after_success=True):

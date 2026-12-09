@@ -20,6 +20,7 @@ moments, with the step status the platform stores and shows.
 import calendar
 import datetime
 import json
+import os
 from dataclasses import dataclass
 
 from ago import human
@@ -217,6 +218,46 @@ def process_status(statuses: list[str]) -> str:
     return "waiting"
 
 
+def stand_timezone() -> str:
+    """IANA zone of this process, or a fixed offset ``+HH:MM``.
+
+    Checklist clocks are wall time in this zone. The platform stores the
+    value and judges deadlines in it, so a viewer in another zone does not
+    treat a Moscow 05:10 as 05:10 on their own clock.
+    """
+    from zoneinfo import ZoneInfo
+
+    def usable(name: str) -> str:
+        name = (name or "").strip()
+        if name.startswith(":"):
+            name = name[1:]
+        if not name:
+            return ""
+        try:
+            ZoneInfo(name)
+        except Exception:
+            return ""
+        return name
+
+    found = usable(os.environ.get("TZ") or "")
+    if found:
+        return found
+    try:
+        path = os.path.realpath("/etc/localtime")
+    except OSError:
+        path = ""
+    marker = f"{os.sep}zoneinfo{os.sep}"
+    if marker in path:
+        found = usable(path.split(marker, 1)[1])
+        if found:
+            return found
+    offset = datetime.datetime.now().astimezone().utcoffset() or datetime.timedelta(0)
+    minutes = int(offset.total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "-"
+    minutes = abs(minutes)
+    return f"{sign}{minutes // 60:02d}:{minutes % 60:02d}"
+
+
 def build_checklists(views: list[MomentView]) -> list[dict]:
     """Groups moments into the ``checklists`` section of ``/healthcheck``.
 
@@ -271,6 +312,7 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
             "title": titles.get(key) or "Checklist",
             "status": process_status([step["status"] for step in steps]),
             "started_at": started,
+            "timezone": stand_timezone(),
             "steps": steps,
         })
     return cards
