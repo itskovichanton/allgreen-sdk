@@ -9,7 +9,7 @@ from src.mybootstrap_mvc_itskovichanton.exceptions import CoreException
 from src.allgreen.adminui.pages.nav import AppNav
 from src.allgreen.adminui.pages.shell import AppShell
 from src.allgreen.adminui.theme import AppColors, accent_button_style
-from src.allgreen.moments import Moments
+from src.allgreen.moments import DEFAULT_LATE_TOLERANCE_MIN, Moments
 
 
 def _split(hours: float) -> tuple[int, int, int, int]:
@@ -83,6 +83,7 @@ class ChecklistPage:
             hour_field = _num(str(hours), "Hours")
             minute_field = _num(str(minutes), "Minutes")
             second_field = _num(str(seconds), "Seconds")
+            late_field = _late_field(view)
             state = "overdue" if view.overdue else "on time"
             tone = "#B45309" if view.overdue else "#047857"
             detail = ft.Text(
@@ -97,6 +98,7 @@ class ChecklistPage:
                         day_field.value, hour_field.value, minute_field.value, second_field.value
                     )
                     self.moments.set_next_within(name, hours_value)
+                    self.moments.set_late_tolerance(name, _int_field(late_field.value))
                     status.value = f"Saved {name}. The next /healthcheck uses {_gap_label(hours_value)}."
                     status.color = AppColors.text_secondary
                     paint()
@@ -118,6 +120,7 @@ class ChecklistPage:
                             hour_field,
                             minute_field,
                             second_field,
+                            late_field,
                             _save_button(save),
                         ],
                     )
@@ -152,6 +155,7 @@ class ChecklistPage:
             hour_field = _num(str(hour), "Hour")
             minute_field = _num(str(minute), "Minute")
             second_field = _num(str(second), "Second")
+            late_field = _late_field(view)
 
             def sync_every(_event=None):
                 kind = every_dd.value or "day"
@@ -186,6 +190,7 @@ class ChecklistPage:
                         month=int(month_dd.value or 1),
                         text=text_field.value or "",
                     )
+                    self.moments.set_late_tolerance(name, _int_field(late_field.value))
                     status.value = f"Saved {name}. A send counts only for its own {every_dd.value}."
                     status.color = AppColors.text_secondary
                     paint()
@@ -211,6 +216,7 @@ class ChecklistPage:
                             hour_field,
                             minute_field,
                             second_field,
+                            late_field,
                             _save_button(save),
                         ],
                     ),
@@ -311,11 +317,18 @@ def _dropdown(label: str, value: str, options: list[tuple[str, str]], *, width: 
     )
 
 
-def _num(value: str, label: str) -> ft.TextField:
+def _late_field(view) -> ft.TextField:
+    minutes = view.late_tolerance_min
+    if minutes is None:
+        minutes = DEFAULT_LATE_TOLERANCE_MIN
+    return _num(str(int(minutes)), "Late after (minutes)", width=180)
+
+
+def _num(value: str, label: str, width: int = 110) -> ft.TextField:
     return ft.TextField(
         label=label,
         value=value,
-        width=110,
+        width=width,
         keyboard_type=ft.KeyboardType.NUMBER,
         input_filter=ft.NumbersOnlyInputFilter(),
         filled=True,

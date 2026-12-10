@@ -35,6 +35,10 @@ from src.allgreen.apis.common.hc.backend.hc import HealthCheckUsecase, warn
 # Calendar period closed by one send. Empty schedule means an interval moment.
 SCHEDULES = ("day", "week", "month", "year")
 
+# Extra minutes after a deadline before the moment is late. A stored None means
+# the platform setting "A step is late after (minutes)" decides.
+DEFAULT_LATE_TOLERANCE_MIN = 10.0
+
 
 @dataclass
 class _Moment:
@@ -54,6 +58,7 @@ class _Moment:
     checklist_title: str = ""
     result: str = ""
     ok: bool = True
+    late_tolerance_min: float | None = None
 
 
 @dataclass
@@ -79,6 +84,31 @@ class MomentView:
     checklist_title: str = ""
     result: str = ""
     ok: bool = True
+    late_tolerance_min: float | None = None
+
+
+def late_tolerance_minutes(raw) -> float | None:
+    """Minutes of lateness allowed, or None when the moment does not say.
+
+    None lets the platform use "A step is late after (minutes)".
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        minutes = float(raw)
+    except (TypeError, ValueError):
+        raise CoreException(message="Lateness tolerance must be a number of minutes", reason=ERR_REASON_VALIDATION) from None
+    if minutes < 0 or minutes > 1440:
+        raise CoreException(message="Lateness tolerance must be from 0 to 1440 minutes", reason=ERR_REASON_VALIDATION)
+    return minutes
+
+
+def grace_for(moment) -> datetime.timedelta:
+    """How long past the deadline this moment may run before it is late."""
+    minutes = getattr(moment, "late_tolerance_min", None)
+    if minutes is None:
+        minutes = DEFAULT_LATE_TOLERANCE_MIN
+    return datetime.timedelta(minutes=max(0.0, float(minutes)))
 
 
 def parse_due_at(at: str) -> datetime.time:
@@ -164,7 +194,7 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
         now, moment.schedule, moment.due_at, moment.due_weekday, moment.due_day, moment.due_month
     )
     done = same_period(moment.happened_at, now, moment.schedule)
-    overdue = now > deadline and not done
+    overdue = now > deadline + grace_for(moment) and not done
     return overdue, deadline, done
 
 
@@ -283,7 +313,7 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
                 actual = None
             else:
                 actual = _iso(view.happened_at)
-            steps.append({
+            step = {
                 "name": view.name,
                 "action": view.text or view.name,
                 "kind": "calendar" if view.schedule else "interval",
@@ -297,7 +327,11 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
                 "result": step_result(view, status),
                 "status": status,
                 "sort": index,
-            })
+            }
+            # Omitted when the moment never set one, so the platform uses its setting.
+            if view.late_tolerance_min is not None:
+                step["late_tolerance_min"] = round(float(view.late_tolerance_min), 4)
+            steps.append(step)
         if not steps:
             continue
         actuals = [step["actual_at"] for step in steps if step["status"] == "success" and step["actual_at"]]
@@ -336,16 +370,18 @@ class Moments:
         self._moments.delete(name)
 
     @log("register", _action="notify-happened")
-    def register(self, name, next_moment_within_dur_hours=24):
+    def register(self, name, next_moment_within_dur_hours=24, late_tolerance_min: float | None = DEFAULT_LATE_TOLERANCE_MIN):
         """Create a slot if missing: happened_at far in the past so health requires the first real event.
 
-        The gap is written only this first time. A later ``register`` leaves the stored gap alone.
+        The gap and the lateness tolerance are written only this first time.
+        A later ``register`` leaves both alone. Tolerance defaults to 10 minutes.
         """
         if not self._moments.get(name):
             return self.happened(
                 name,
                 next_moment_within_dur_hours=next_moment_within_dur_hours,
                 when=datetime.datetime.now() - datetime.timedelta(days=1000),
+                late_tolerance_min=late_tolerance_min,
             )
 
     @log("register-by", _action="notify-happened")
@@ -362,6 +398,7 @@ class Moments:
         critical: bool = False,
         checklist: str = "",
         checklist_title: str = "",
+        late_tolerance_min: float | None = DEFAULT_LATE_TOLERANCE_MIN,
     ):
         """Create a calendar moment if missing: a new send is due every day, week, month or year.
 
@@ -369,6 +406,8 @@ class Moments:
         ``month`` is 1–12 and is used when ``every`` is ``year``. The first call stores
         the schedule; a later ``register_by`` leaves it alone.
         ``checklist`` groups steps into one card.
+        ``late_tolerance_min`` is how many minutes past the deadline still count as on time.
+        It defaults to 10 and is kept on later calls, like the schedule.
         """
         if self._moments.get(name):
             return self._moments.get(name)
@@ -386,6 +425,7 @@ class Moments:
             text=text or "",
             checklist=checklist,
             checklist_title=checklist_title,
+            late_tolerance_min=late_tolerance_min,
         )
 
     @log("moments", _action="notify-happened")
@@ -406,12 +446,14 @@ class Moments:
         checklist_title: str = "",
         result: str | None = None,
         ok: bool = True,
+        late_tolerance_min: float | None = DEFAULT_LATE_TOLERANCE_MIN,
     ):
         """Record that the event occurred now (or at ``when``).
 
-        The gap, the calendar schedule, and the checklist group are applied only when
-        the moment does not exist yet. A later call keeps them, moves ``happened_at``,
-        and replaces ``result`` when one is passed.
+        The gap, the calendar schedule, the lateness tolerance, and the checklist group
+        are applied only when the moment does not exist yet. A later call keeps them,
+        moves ``happened_at``, and replaces ``result`` when one is passed.
+        ``late_tolerance_min`` defaults to 10 minutes.
 
         ``ok=False`` marks this attempt as a failure. The checklist step stays
         ``error`` until a later call records success.
@@ -429,10 +471,14 @@ class Moments:
             text = existing.text or ""
             checklist = existing.checklist or ""
             checklist_title = existing.checklist_title or ""
+            late_tolerance_min = existing.late_tolerance_min
             if result is None:
                 result = existing.result or ""
         else:
             gap = next_moment_within_dur_hours
+            late_tolerance_min = late_tolerance_minutes(late_tolerance_min)
+            if late_tolerance_min is None:
+                late_tolerance_min = DEFAULT_LATE_TOLERANCE_MIN
             if result is None:
                 result = ""
         self._moments.set(
@@ -452,6 +498,7 @@ class Moments:
                 checklist_title=checklist_title or "",
                 result=result or "",
                 ok=bool(ok),
+                late_tolerance_min=late_tolerance_min,
             ),
         )
         return self._moments.get(name)
@@ -473,7 +520,7 @@ class Moments:
         if schedule:
             overdue, deadline, done = calendar_status(now, moment)
         else:
-            overdue = waited > datetime.timedelta(hours=gap)
+            overdue = waited > datetime.timedelta(hours=gap) + grace_for(moment)
         return MomentView(
             name=name,
             happened_at=moment.happened_at,
@@ -494,6 +541,7 @@ class Moments:
             checklist_title=moment.checklist_title or "",
             result=moment.result or "",
             ok=bool(moment.ok),
+            late_tolerance_min=moment.late_tolerance_min,
         )
 
     def set_next_within(self, name: str, hours: float):
@@ -532,6 +580,20 @@ class Moments:
         moment.due_month = month
         if text is not None:
             moment.text = text
+        self._moments.set(name, moment)
+        self._drop_health_cache()
+        return moment
+
+    def set_late_tolerance(self, name: str, minutes: float | None):
+        """How many minutes past the deadline this moment may run before it is late.
+
+        The default for a new moment is 10. Passing None clears the moment's own
+        value so the platform uses "A step is late after (minutes)".
+        """
+        moment = self._moments.get(name)
+        if moment is None:
+            raise CoreException(message=f"Moment '{name}' is not registered", reason=ERR_REASON_VALIDATION)
+        moment.late_tolerance_min = late_tolerance_minutes(minutes)
         self._moments.set(name, moment)
         self._drop_health_cache()
         return moment
@@ -577,7 +639,7 @@ class Moments:
                         {f"{label}: due {view.deadline}; the last send at {m.happened_at} does not cover this {m.schedule}": m.extra}
                     )
                 continue
-            max_dur = datetime.timedelta(hours=m.next_moment_within_dur_hours)
+            max_dur = datetime.timedelta(hours=m.next_moment_within_dur_hours) + grace_for(m)
             last = now - m.happened_at
             if last > max_dur:
                 problems.append(
