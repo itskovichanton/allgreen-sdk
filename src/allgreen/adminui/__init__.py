@@ -1,17 +1,13 @@
 """Shared Flet UI library.
 
 Other projects: import src.allgreen.adminui.bootstrap and your MainPage, then AdminUiApiSupport.mount / mount_ui.
+
+Importing this package does not load Flet. ``infra_middleware`` imports
+``adminui.frontend.paths`` at process start, including when webui is off.
+Names below are loaded on first use.
 """
 
-from src.allgreen.adminui.components.file_explorer import FileExplorer
-from src.allgreen.adminui.frontend.paths import PATH_LOGIN
-from src.allgreen.adminui.frontend.support import AdminUiApiSupport
-from src.allgreen.adminui.pages.login import LoginPage
-from src.allgreen.adminui.pages.logs import LogsPage
-from src.allgreen.adminui.pages.main import MainContent, MainPage, accent_button, current_user
-from src.allgreen.adminui.pages.misc import MiscPage
-from src.allgreen.adminui.pages.nav import AppNav, NavItem
-from src.allgreen.adminui.theme import apply_theme
+import importlib
 
 __all__ = [
     "AppNav",
@@ -29,3 +25,28 @@ __all__ = [
     "current_user",
 ]
 
+_EXPORTS = {
+    "FileExplorer": ("src.allgreen.adminui.components.file_explorer", "FileExplorer"),
+    "PATH_LOGIN": ("src.allgreen.adminui.frontend.paths", "PATH_LOGIN"),
+    "AdminUiApiSupport": ("src.allgreen.adminui.frontend.support", "AdminUiApiSupport"),
+    "LoginPage": ("src.allgreen.adminui.pages.login", "LoginPage"),
+    "LogsPage": ("src.allgreen.adminui.pages.logs", "LogsPage"),
+    "MainContent": ("src.allgreen.adminui.pages.main", "MainContent"),
+    "MainPage": ("src.allgreen.adminui.pages.main", "MainPage"),
+    "accent_button": ("src.allgreen.adminui.pages.main", "accent_button"),
+    "current_user": ("src.allgreen.adminui.pages.main", "current_user"),
+    "MiscPage": ("src.allgreen.adminui.pages.misc", "MiscPage"),
+    "AppNav": ("src.allgreen.adminui.pages.nav", "AppNav"),
+    "NavItem": ("src.allgreen.adminui.pages.nav", "NavItem"),
+    "apply_theme": ("src.allgreen.adminui.theme", "apply_theme"),
+}
+
+
+def __getattr__(name):
+    spec = _EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr = spec
+    value = getattr(importlib.import_module(module_name), attr)
+    globals()[name] = value
+    return value

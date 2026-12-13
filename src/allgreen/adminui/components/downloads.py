@@ -4,7 +4,7 @@ import threading
 import time
 from pathlib import Path
 
-PATH_FILE_DOWNLOAD = "/webui/files"
+from src.allgreen.adminui.frontend.paths import PATH_FILE_DOWNLOAD
 
 _TTL_SEC = 300
 _lock = threading.Lock()

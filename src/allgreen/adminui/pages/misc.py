@@ -3,6 +3,7 @@
 import asyncio
 
 import flet as ft
+from src.mybootstrap_core_itskovichanton.redis_service import RedisService
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 
 from src.allgreen.adminui.pages.nav import AppNav
@@ -27,6 +28,7 @@ class MiscPage:
 
     app_shell: AppShell
     app_nav: AppNav
+    redis_service: RedisService
 
     def init(self, **kwargs):
         self.app_nav.register(
@@ -198,6 +200,50 @@ class MiscPage:
                 go,
             )
 
+        redis_status = ft.Text("", size=13, color=AppColors.text_secondary)
+        project = self.redis_service.config_service.app_name()
+        clear_redis_btn = ft.OutlinedButton(
+            content="Clear Redis",
+            icon=ft.Icons.DELETE_SWEEP,
+            tooltip=f"Delete keys of {project}",
+            on_click=lambda _e: _ask_clear_redis(),
+        )
+
+        def _ask_clear_redis():
+            name = self.redis_service.config_service.app_name()
+            address = self.redis_service.get_address()
+
+            def go(_e):
+                _close()
+                asyncio.create_task(_clear_redis())
+
+            _confirm(
+                "Warning: clear this project's Redis?",
+                f"This deletes every Redis key of {name} at {address}. "
+                "Moments, sessions, cache, and queues of this project are removed. "
+                "Keys of other projects stay. This cannot be undone.",
+                "Clear Redis",
+                go,
+                danger=True,
+            )
+
+        async def _clear_redis():
+            name = self.redis_service.config_service.app_name()
+            clear_redis_btn.disabled = True
+            redis_status.value = f"Clearing Redis keys of {name}…"
+            redis_status.color = AppColors.text_secondary
+            page.update()
+            try:
+                removed = await asyncio.to_thread(self.redis_service.clear)
+            except BaseException as ex:
+                redis_status.value = str(ex) or "Failed to clear Redis"
+                redis_status.color = "#DC2626"
+            else:
+                redis_status.value = f"Deleted {removed} Redis keys of {name}"
+                redis_status.color = AppColors.text_secondary
+            clear_redis_btn.disabled = False
+            page.update()
+
         def _ask_kill():
             def go(_e):
                 _close()
@@ -290,6 +336,26 @@ class MiscPage:
             controls=[
                 ft.Text("Misc", size=20, weight=ft.FontWeight.W_600, color=AppColors.text_primary),
                 section,
+                ft.Container(
+                    padding=20,
+                    border_radius=16,
+                    bgcolor=AppColors.field_fill,
+                    content=ft.Column(
+                        spacing=14,
+                        controls=[
+                            ft.Text("Redis", size=16, weight=ft.FontWeight.W_600, color=AppColors.text_primary),
+                            ft.Text(
+                                f"Clear Redis deletes keys of {project} only. "
+                                "Other projects on the same Redis are left in place. "
+                                "A warning asks for confirmation first.",
+                                size=12,
+                                color=AppColors.text_secondary,
+                            ),
+                            ft.Row(spacing=8, controls=[clear_redis_btn]),
+                            redis_status,
+                        ],
+                    ),
+                ),
             ],
         )
         self.app_shell.mount(page, body, title=f"{self.app_shell.app_name} — Misc")
