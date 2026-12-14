@@ -36,6 +36,11 @@ def _gap_label(hours: float) -> str:
     return str(datetime.timedelta(seconds=total))
 
 
+# Flet sends every control to the client. A full editor per moment does not scale,
+# so the page shows this many summary rows and builds an editor only when opened.
+_PAGE_SIZE = 40
+
+
 @bean
 class ChecklistPage:
     """Shared shell: change how long each moment may wait before it is overdue."""
@@ -55,12 +60,55 @@ class ChecklistPage:
 
     def mount(self, page: ft.Page) -> None:
         status = ft.Text("", size=13, color=AppColors.text_secondary)
-        host = ft.Column(spacing=12)
+        host = ft.Column(spacing=8)
+        stored = {"rows": []}
+        page_no = {"n": 0}
+        search = ft.TextField(
+            label="Find",
+            hint_text="Name, text, or checklist",
+            width=360,
+            filled=True,
+            bgcolor=AppColors.field_fill,
+            border_color=ft.Colors.TRANSPARENT,
+            focused_border_color=AppColors.accent,
+            border_radius=12,
+            color=AppColors.text_primary,
+            on_change=lambda _e: _search(),
+        )
+        page_label = ft.Text("", size=13, color=AppColors.text_secondary)
+        prev_btn = ft.OutlinedButton(content="Previous", on_click=lambda _e: _turn(-1))
+        next_btn = ft.OutlinedButton(content="Next", on_click=lambda _e: _turn(1))
+
+        def _load() -> None:
+            stored["rows"] = self.moments.list_moments()
+
+        def _matched() -> list:
+            query = (search.value or "").strip().lower()
+            rows = stored["rows"]
+            if not query:
+                return rows
+            return [
+                view for view in rows
+                if query in view.name.lower()
+                or query in (view.text or "").lower()
+                or query in (view.checklist or "").lower()
+                or query in (view.checklist_title or "").lower()
+            ]
+
+        def _remember(view) -> None:
+            for index, old in enumerate(stored["rows"]):
+                if old.name == view.name:
+                    stored["rows"][index] = view
+                    return
 
         def paint() -> None:
+            rows = _matched()
+            pages = max(1, (len(rows) + _PAGE_SIZE - 1) // _PAGE_SIZE)
+            page_no["n"] = min(page_no["n"], pages - 1)
+            start = page_no["n"] * _PAGE_SIZE
+            chunk = rows[start:start + _PAGE_SIZE]
             host.controls.clear()
-            rows = self.moments.list_moments()
-            if not rows:
+            if not stored["rows"]:
                 host.controls.append(
                     ft.Text(
                         "No moments yet. They show up here after the service registers them.",
@@ -68,29 +116,97 @@ class ChecklistPage:
                         color=AppColors.text_secondary,
                     )
                 )
-                return
-            for view in rows:
-                host.controls.append(_card(view))
+            elif not chunk:
+                host.controls.append(
+                    ft.Text(
+                        "No moments match this search.",
+                        size=14,
+                        color=AppColors.text_secondary,
+                    )
+                )
+            else:
+                for view in chunk:
+                    host.controls.append(_row(view))
+            if not rows:
+                page_label.value = ""
+            else:
+                last = min(start + _PAGE_SIZE, len(rows))
+                page_label.value = f"{start + 1}–{last} of {len(rows)}"
+            prev_btn.disabled = page_no["n"] <= 0
+            next_btn.disabled = page_no["n"] >= pages - 1
+            pager.visible = len(rows) > _PAGE_SIZE
 
-        def _card(view) -> ft.Control:
+        def _search() -> None:
+            page_no["n"] = 0
+            paint()
+            page.update()
+
+        def _turn(step: int) -> None:
+            page_no["n"] += step
+            paint()
+            page.update()
+
+        def _row(view) -> ft.Control:
+            title = ft.Text(
+                view.text or view.name,
+                size=15,
+                weight=ft.FontWeight.W_600,
+                color=AppColors.text_primary,
+            )
+            meta = ft.Text(_meta(view), size=12, color=AppColors.text_secondary)
+            detail = ft.Text(_detail(view), size=13, color=_tone(view))
+            editor = ft.Column(spacing=10, visible=False)
+            built = {"done": False}
+            chevron = ft.Icon(ft.Icons.CHEVRON_RIGHT, size=18, color=AppColors.text_secondary)
+
+            def apply(fresh) -> None:
+                _remember(fresh)
+                title.value = fresh.text or fresh.name
+                meta.value = _meta(fresh)
+                detail.value = _detail(fresh)
+                detail.color = _tone(fresh)
+
+            def toggle(_e):
+                editor.visible = not editor.visible
+                chevron.icon = ft.Icons.EXPAND_MORE if editor.visible else ft.Icons.CHEVRON_RIGHT
+                if editor.visible and not built["done"]:
+                    editor.controls.append(_editor(view, apply))
+                    built["done"] = True
+                page.update()
+
+            header = ft.Container(
+                on_click=toggle,
+                border_radius=12,
+                padding=ft.padding.symmetric(horizontal=12, vertical=10),
+                bgcolor=AppColors.field_fill,
+                content=ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                    controls=[
+                        chevron,
+                        ft.Column(spacing=2, expand=True, controls=[title, meta, detail]),
+                    ],
+                ),
+            )
+            return ft.Container(
+                bgcolor=AppColors.card,
+                border_radius=16,
+                padding=8,
+                content=ft.Column(spacing=8, controls=[header, editor]),
+            )
+
+        def _editor(view, apply) -> ft.Control:
             if view.schedule:
-                return _schedule_card(view)
-            return _interval_card(view)
+                return _schedule_card(view, apply)
+            return _interval_card(view, apply)
 
-        def _interval_card(view) -> ft.Control:
+        def _interval_card(view, apply) -> ft.Control:
             days, hours, minutes, seconds = _split(view.gap_hours)
             day_field = _num(str(days), "Days")
             hour_field = _num(str(hours), "Hours")
             minute_field = _num(str(minutes), "Minutes")
             second_field = _num(str(seconds), "Seconds")
             late_field = _late_field(view)
-            state = "overdue" if view.overdue else "on time"
-            tone = "#B45309" if view.overdue else "#047857"
-            detail = ft.Text(
-                f"Last event {view.happened_at} · waited {view.waited} · {state} · gap {_gap_label(view.gap_hours)}",
-                size=13,
-                color=tone,
-            )
 
             def save(_event, name=view.name):
                 try:
@@ -99,18 +215,22 @@ class ChecklistPage:
                     )
                     self.moments.set_next_within(name, hours_value)
                     self.moments.set_late_tolerance(name, _int_field(late_field.value))
+                    fresh = self.moments.get(name)
+                    if fresh is None:
+                        _load()
+                        paint()
+                    else:
+                        apply(fresh)
                     status.value = f"Saved {name}. The next /healthcheck uses {_gap_label(hours_value)}."
                     status.color = AppColors.text_secondary
-                    paint()
                 except (CoreException, ValueError) as ex:
                     status.value = getattr(ex, "message", None) or str(ex)
                     status.color = "#B91C1C"
                 page.update()
 
-            return _shell(
-                view,
-                detail,
-                [
+            return ft.Column(
+                spacing=10,
+                controls=[
                     ft.Row(
                         spacing=10,
                         wrap=True,
@@ -127,7 +247,7 @@ class ChecklistPage:
                 ],
             )
 
-        def _schedule_card(view) -> ft.Control:
+        def _schedule_card(view, apply) -> ft.Control:
             hour, minute, second = _clock(view.due_at)
             text_field = ft.TextField(
                 label="What must happen",
@@ -166,19 +286,6 @@ class ChecklistPage:
             every_dd.on_select = lambda _e: (sync_every(), page.update())
             sync_every()
 
-            if view.done_this_period:
-                state = f"sent this {view.schedule}"
-            elif view.overdue:
-                state = "overdue, needs a new send"
-            else:
-                state = f"waiting for a new send this {view.schedule}"
-            tone = "#B45309" if view.overdue else "#047857"
-            detail = ft.Text(
-                f"Last send {view.happened_at} · due {view.deadline} · {state}",
-                size=13,
-                color=tone,
-            )
-
             def save(_event, name=view.name):
                 try:
                     self.moments.set_schedule(
@@ -191,18 +298,22 @@ class ChecklistPage:
                         text=text_field.value or "",
                     )
                     self.moments.set_late_tolerance(name, _int_field(late_field.value))
+                    fresh = self.moments.get(name)
+                    if fresh is None:
+                        _load()
+                        paint()
+                    else:
+                        apply(fresh)
                     status.value = f"Saved {name}. A send counts only for its own {every_dd.value}."
                     status.color = AppColors.text_secondary
-                    paint()
                 except (CoreException, ValueError) as ex:
                     status.value = getattr(ex, "message", None) or str(ex)
                     status.color = "#B91C1C"
                 page.update()
 
-            return _shell(
-                view,
-                detail,
-                [
+            return ft.Column(
+                spacing=10,
+                controls=[
                     text_field,
                     ft.Row(
                         spacing=10,
@@ -239,6 +350,8 @@ class ChecklistPage:
                         f"Deleted {removed} moments. Restart the service so it registers them again."
                     )
                     status.color = AppColors.text_secondary
+                    _load()
+                    page_no["n"] = 0
                     paint()
                 page.update()
 
@@ -264,6 +377,13 @@ class ChecklistPage:
                 )
             )
 
+        pager = ft.Row(
+            spacing=12,
+            visible=False,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[prev_btn, page_label, next_btn],
+        )
+        _load()
         paint()
         body = ft.Column(
             expand=True,
@@ -275,6 +395,7 @@ class ChecklistPage:
                     "Each moment the service registers is listed here. "
                     "An interval is how long may pass before the next event. "
                     "A calendar moment needs a new send every day, week, month or year, by the clock time. "
+                    "Open a row to edit it. The list shows 40 moments at a time. "
                     "Saving keeps the last send and recalculates whether this period is already due.",
                     size=14,
                     color=AppColors.text_secondary,
@@ -283,6 +404,7 @@ class ChecklistPage:
                     spacing=12,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
+                        search,
                         ft.OutlinedButton(
                             content="Clear moments",
                             icon=ft.Icons.DELETE_SWEEP,
@@ -291,6 +413,7 @@ class ChecklistPage:
                         ),
                     ],
                 ),
+                pager,
                 status,
                 host,
             ],
@@ -324,21 +447,35 @@ _MONTHS = [
 ]
 
 
-def _shell(view, detail: ft.Text, body: list) -> ft.Container:
-    title = view.text or view.name
-    bits = [view.name] if view.text else []
+def _tone(view) -> str:
+    return "#B45309" if view.overdue or not view.ok else "#047857"
+
+
+def _meta(view) -> str:
+    bits = []
+    if view.text:
+        bits.append(view.name)
     if view.critical:
         bits.append("critical")
-    controls = [ft.Text(title, size=16, weight=ft.FontWeight.W_600, color=AppColors.text_primary)]
-    if bits:
-        controls.append(ft.Text(" · ".join(bits), size=12, color=AppColors.text_secondary))
-    controls.extend([detail, *body])
-    return ft.Container(
-        padding=16,
-        bgcolor=AppColors.card,
-        border_radius=16,
-        content=ft.Column(spacing=10, controls=controls),
-    )
+    group = (view.checklist_title or view.checklist or "").strip()
+    if group:
+        bits.append(group)
+    return " · ".join(bits)
+
+
+def _detail(view) -> str:
+    if view.schedule:
+        if not view.ok:
+            state = "last attempt failed"
+        elif view.done_this_period:
+            state = f"sent this {view.schedule}"
+        elif view.overdue:
+            state = "overdue, needs a new send"
+        else:
+            state = f"waiting for a new send this {view.schedule}"
+        return f"Last send {view.happened_at} · due {view.deadline} · {state}"
+    state = "last attempt failed" if not view.ok else ("overdue" if view.overdue else "on time")
+    return f"Last event {view.happened_at} · waited {view.waited} · {state} · gap {_gap_label(view.gap_hours)}"
 
 
 def _save_button(save) -> ft.FilledButton:

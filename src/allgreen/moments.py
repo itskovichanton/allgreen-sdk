@@ -528,6 +528,14 @@ class Moments:
         self._moments.set(name, moment)
         return moment
 
+    def get(self, name: str) -> MomentView | None:
+        """One moment, or None when it is not stored."""
+        moment = self._moments.get(name)
+        if moment is None:
+            return None
+        moment = self._repair_placeholder(name, moment)
+        return self._view(name, moment, datetime.datetime.now())
+
     def list_moments(self) -> list[MomentView]:
         """Every stored moment, with whether it is already overdue."""
         now = datetime.datetime.now()
