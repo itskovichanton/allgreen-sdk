@@ -41,6 +41,7 @@ class UsersPage:
             order=30,
             mount=self.mount,
             roles=(ROLE_ADMIN,),
+            summary="Local accounts for this admin. An admin can add, edit, and remove them.",
         )
 
     def mount(self, page: ft.Page) -> None:

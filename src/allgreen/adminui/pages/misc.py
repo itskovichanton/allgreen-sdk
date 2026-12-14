@@ -38,6 +38,7 @@ class MiscPage:
             order=40,
             mount=self.mount,
             roles=(ROLE_ADMIN,),
+            summary="How this process is running. Restart or stop it, or clear this project's Redis.",
         )
 
     def mount(self, page: ft.Page) -> None:

@@ -56,6 +56,7 @@ class ChecklistPage:
             icon=ft.Icons.CHECKLIST,
             order=15,
             mount=self.mount,
+            summary="Moments this service publishes, and how long each one may wait before it is overdue.",
         )
 
     def mount(self, page: ft.Page) -> None:

@@ -26,6 +26,8 @@ class NavItem:
     mount: Optional[PageMount] = None
     """When set, item is visible only to users with one of these roles."""
     roles: Optional[tuple[str, ...]] = None
+    """One sentence for the default Home page. Empty when the page has nothing to say."""
+    summary: str = ""
 
 
 @bean
@@ -44,6 +46,7 @@ class AppNav:
         order: int = 100,
         mount: Optional[PageMount] = None,
         roles: Optional[Sequence[str]] = None,
+        summary: str = "",
     ) -> None:
         """Add or update a menu item (by route)."""
         route = route if route.startswith("/") else f"/{route}"
@@ -57,6 +60,7 @@ class AppNav:
                 order=order,
                 mount=mount,
                 roles=role_tuple,
+                summary=(summary or "").strip(),
             )
         )
         self._items.sort(key=lambda i: (i.order, i.title))

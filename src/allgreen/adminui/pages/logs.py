@@ -58,6 +58,7 @@ class LogsPage:
             icon=ft.Icons.ARTICLE_OUTLINED,
             order=20,
             mount=self.mount,
+            summary="Logs of this process: HTTP, SQL, shell, and the rest. Filter by kind and time.",
         )
 
     def mount(self, page: ft.Page) -> None:

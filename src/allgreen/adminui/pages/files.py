@@ -30,6 +30,7 @@ class FilesPage:
             icon=ft.Icons.FOLDER_OUTLINED,
             order=25,
             mount=self.mount,
+            summary="Files published for this service under materials/paas. Open a folder or download a file.",
         )
 
     def mount(self, page: ft.Page) -> None:
