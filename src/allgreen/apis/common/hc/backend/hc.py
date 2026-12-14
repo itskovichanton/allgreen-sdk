@@ -51,10 +51,6 @@ class HealthCheckUsecase(Protocol):
         """Check that warns about TLS certificate expiry via shell scripts."""
         ...
 
-    def lissi_soft_expiration(self):
-        """Check P12FromGostCSP (LISSI-Soft) license expiry."""
-        ...
-
     def moment_is_coming(self, name: str, when: datetime, msg: str):
         """Check for an upcoming calendar event (warning 30 days ahead)."""
         ...
@@ -84,16 +80,11 @@ def failed_to_check_cert_msg(cert, ex):
     return f"Warning! Failed to check certificate {cert}: {str(ex)}"
 
 
-@dataclass
-class _Warnings:
-    lissisoft_expiration_date: str = '10.01.2026'
-
-
 def warn(msg):
     return f"warning:{str(msg)}".strip()
 
 
-@bean(warnings=("hc.warnings", _Warnings, _Warnings()))
+@bean
 class HealthCheckUsecaseImpl(HealthCheckUsecase):
     """Implementation: default checks, HTTP stats, and the doctor service user."""
 
@@ -255,13 +246,6 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         _hc.__name__ = f"moment_is_coming_{name}"
 
         return _hc
-
-    def lissi_soft_expiration(self):
-        """LISSI license check: warning if fewer than 30 days remain."""
-        time_before_expiration = self.warnings.lissisoft_expiration_date - datetime.now()
-        good = time_before_expiration.days > 30
-        msg = "ok" if good else f"P12FromGostCSP license (LISSI-Soft) expires in {time_before_expiration}"
-        return good, warn(msg)
 
     def cert_expiration(self, certs: list[str], name=None, cmd_dir=None, instruction=None):
         """Returns a callable check: shell get_cert_info_*.sh for each certificate."""
