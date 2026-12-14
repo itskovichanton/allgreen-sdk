@@ -20,6 +20,7 @@ moments, with the step status the platform stores and shows.
 import calendar
 import datetime
 import json
+import os
 from dataclasses import dataclass
 
 from ago import human
@@ -182,6 +183,54 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
     done = same_period(moment.happened_at, now, moment.schedule)
     overdue = now > deadline and not done
     return overdue, deadline, done
+
+
+def _named_zone(name: str | None) -> str | None:
+    """Return ``name`` when it is an IANA zone. A POSIX offset is not."""
+    text = (name or "").strip()
+    if text.startswith(":"):
+        text = text[1:]
+    if not text:
+        return None
+    # Europe/Moscow, or UTC. GMT-3 and EST5EDT are offsets, not names.
+    if text.upper() not in ("UTC", "GMT") and "/" not in text:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(text)
+    except Exception:
+        return None
+    return text
+
+
+def stand_timezone() -> str:
+    """IANA zone of this machine, or a fixed ``+HH:MM`` when the name is unknown.
+
+    ``how_are_you`` puts this next to UTC ``now``. Checklist deadlines are wall
+    times in this zone. ``TZ`` wins. Otherwise the name is taken from the
+    ``/etc/localtime`` zoneinfo path. macOS reports a fixed offset from
+    ``datetime``, so the symlink is what still carries ``Asia/…`` or ``Europe/…``.
+    """
+    named = _named_zone(os.environ.get("TZ"))
+    if named:
+        return named
+    try:
+        target = os.path.realpath("/etc/localtime")
+    except OSError:
+        target = ""
+    marker = "zoneinfo/"
+    if marker in target:
+        named = _named_zone(target.split(marker, 1)[1])
+        if named:
+            return named
+    current = datetime.datetime.now().astimezone()
+    key = getattr(current.tzinfo, "key", None)
+    if key:
+        return str(key)
+    offset = current.strftime("%z")
+    if len(offset) == 5 and offset[0] in "+-":
+        return f"{offset[:3]}:{offset[3:]}"
+    return "+00:00"
 
 
 def _iso(value: datetime.datetime | None) -> str | None:
