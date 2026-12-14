@@ -58,6 +58,8 @@ class _Moment:
     checklist_title: str = ""
     result: str = ""
     ok: bool = True
+    # None means "Late after" has not been set on this moment. The form shows the default.
+    late_tolerance_min: int | None = None
 
 
 @dataclass
@@ -83,6 +85,19 @@ class MomentView:
     checklist_title: str = ""
     result: str = ""
     ok: bool = True
+    late_tolerance_min: int | None = None
+
+
+def tolerance_minutes(moment) -> int:
+    """Minutes after the deadline before the moment is late. Unset uses the default."""
+    raw = getattr(moment, "late_tolerance_min", None)
+    if raw is None or raw == "":
+        raw = DEFAULT_LATE_TOLERANCE_MIN
+    try:
+        minutes = int(round(float(raw)))
+    except (TypeError, ValueError):
+        minutes = int(DEFAULT_LATE_TOLERANCE_MIN)
+    return min(1440, max(0, minutes))
 
 
 def parse_due_at(at: str) -> datetime.time:
@@ -181,7 +196,8 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
         now, moment.schedule, moment.due_at, moment.due_weekday, moment.due_day, moment.due_month
     )
     done = same_period(moment.happened_at, now, moment.schedule)
-    overdue = now > deadline and not done
+    late_at = deadline + datetime.timedelta(minutes=tolerance_minutes(moment))
+    overdue = now > late_at and not done
     return overdue, deadline, done
 
 
@@ -308,7 +324,7 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
                 actual = None
             else:
                 actual = _iso(view.happened_at)
-            steps.append({
+            step = {
                 "name": view.name,
                 "action": view.text or view.name,
                 "kind": "calendar" if view.schedule else "interval",
@@ -322,7 +338,10 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
                 "result": step_result(view, status),
                 "status": status,
                 "sort": index,
-            })
+            }
+            if view.late_tolerance_min is not None:
+                step["late_tolerance_min"] = tolerance_minutes(view)
+            steps.append(step)
         if not steps:
             continue
         actuals = [step["actual_at"] for step in steps if step["status"] == "success" and step["actual_at"]]
@@ -358,6 +377,18 @@ class Moments:
     def reset(self, name):
         """Remove a moment from Redis (check no longer participates in health)."""
         self._moments.delete(name)
+        self._drop_health_cache()
+
+    def clear(self) -> int:
+        """Delete every stored moment and return how many were removed.
+
+        The next ``register`` / ``register_by`` creates them again. Restart the
+        service after this so its startup code registers the current logic.
+        """
+        removed = len(self._moments.get_keys())
+        self._moments.clear()
+        self._drop_health_cache()
+        return removed
 
     @log("register", _action="notify-happened")
     def register(self, name, next_moment_within_dur_hours=24):
@@ -446,6 +477,7 @@ class Moments:
         if not when:
             when = datetime.datetime.now()
         existing = self._moments.get(name)
+        tolerance = None
         if existing is not None:
             gap = existing.next_moment_within_dur_hours
             schedule = existing.schedule or ""
@@ -456,6 +488,7 @@ class Moments:
             text = existing.text or ""
             checklist = existing.checklist or ""
             checklist_title = existing.checklist_title or ""
+            tolerance = existing.late_tolerance_min
             if result is None:
                 result = existing.result or ""
         else:
@@ -479,6 +512,7 @@ class Moments:
                 checklist_title=checklist_title or "",
                 result=result or "",
                 ok=bool(ok),
+                late_tolerance_min=tolerance,
             ),
         )
         return self._moments.get(name)
@@ -512,7 +546,8 @@ class Moments:
         if schedule:
             overdue, deadline, done = calendar_status(now, moment)
         else:
-            overdue = waited > datetime.timedelta(hours=gap)
+            limit = datetime.timedelta(hours=gap) + datetime.timedelta(minutes=tolerance_minutes(moment))
+            overdue = waited > limit
         return MomentView(
             name=name,
             happened_at=moment.happened_at,
@@ -533,6 +568,7 @@ class Moments:
             checklist_title=moment.checklist_title or "",
             result=moment.result or "",
             ok=bool(moment.ok),
+            late_tolerance_min=moment.late_tolerance_min,
         )
 
     def set_next_within(self, name: str, hours: float):
@@ -571,6 +607,25 @@ class Moments:
         moment.due_month = month
         if text is not None:
             moment.text = text
+        self._moments.set(name, moment)
+        self._drop_health_cache()
+        return moment
+
+    def set_late_tolerance(self, name: str, minutes: int):
+        """How many minutes after the deadline this moment may run before it is late."""
+        try:
+            minutes = int(minutes)
+        except (TypeError, ValueError):
+            raise CoreException(message="Late after must be a number of minutes", reason=ERR_REASON_VALIDATION) from None
+        if not 0 <= minutes <= 1440:
+            raise CoreException(
+                message="Late after must be 0 through 1440 minutes",
+                reason=ERR_REASON_VALIDATION,
+            )
+        moment = self._moments.get(name)
+        if moment is None:
+            raise CoreException(message=f"Moment '{name}' is not registered", reason=ERR_REASON_VALIDATION)
+        moment.late_tolerance_min = minutes
         self._moments.set(name, moment)
         self._drop_health_cache()
         return moment
@@ -616,7 +671,9 @@ class Moments:
                         {f"{label}: due {view.deadline}; the last send at {m.happened_at} does not cover this {m.schedule}": m.extra}
                     )
                 continue
-            max_dur = datetime.timedelta(hours=m.next_moment_within_dur_hours)
+            max_dur = datetime.timedelta(hours=m.next_moment_within_dur_hours) + datetime.timedelta(
+                minutes=tolerance_minutes(m)
+            )
             last = now - m.happened_at
             if last > max_dur:
                 problems.append(

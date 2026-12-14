@@ -223,6 +223,47 @@ class ChecklistPage:
                 ],
             )
 
+        def _close(_e=None):
+            page.pop_dialog()
+
+        def _ask_clear(_e=None):
+            def go(_e):
+                _close()
+                try:
+                    removed = self.moments.clear()
+                except BaseException as ex:
+                    status.value = str(ex) or "Failed to clear moments"
+                    status.color = "#B91C1C"
+                else:
+                    status.value = (
+                        f"Deleted {removed} moments. Restart the service so it registers them again."
+                    )
+                    status.color = AppColors.text_secondary
+                    paint()
+                page.update()
+
+            page.show_dialog(
+                ft.AlertDialog(
+                    modal=True,
+                    title=ft.Text("Warning: clear moments?"),
+                    content=ft.Text(
+                        "This deletes every stored moment of this service. "
+                        "Schedules, gaps, results, and late-after values are removed. "
+                        "Restart the service afterwards so it registers the moments again. "
+                        "This cannot be undone."
+                    ),
+                    actions=[
+                        ft.TextButton("Cancel", on_click=_close),
+                        ft.FilledButton(
+                            "Clear moments",
+                            style=ft.ButtonStyle(bgcolor="#DC2626", color=AppColors.on_accent),
+                            on_click=go,
+                        ),
+                    ],
+                    actions_alignment=ft.MainAxisAlignment.END,
+                )
+            )
+
         paint()
         body = ft.Column(
             expand=True,
@@ -237,6 +278,18 @@ class ChecklistPage:
                     "Saving keeps the last send and recalculates whether this period is already due.",
                     size=14,
                     color=AppColors.text_secondary,
+                ),
+                ft.Row(
+                    spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.OutlinedButton(
+                            content="Clear moments",
+                            icon=ft.Icons.DELETE_SWEEP,
+                            tooltip="Delete stored moments so a restart can register them again",
+                            on_click=_ask_clear,
+                        ),
+                    ],
                 ),
                 status,
                 host,
