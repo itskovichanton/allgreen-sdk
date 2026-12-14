@@ -5,6 +5,7 @@ from pathlib import Path
 import flet as ft
 
 from src.allgreen.adminui.components.file_explorer import FileExplorer
+from src.allgreen.adminui.components.sqlite_table import SqliteTable
 from src.allgreen.adminui.theme import AppColors
 
 SAMPLES_DIR = Path(__file__).resolve().parent / "gallery_samples"
@@ -14,6 +15,7 @@ def component_gallery() -> ft.Control:
     """Live component catalog. Products add their own examples here over time."""
     return ft.Column(
         expand=True,
+        scroll=ft.ScrollMode.AUTO,
         spacing=12,
         controls=[
             ft.Text(
@@ -37,6 +39,20 @@ def component_gallery() -> ft.Control:
                 size=13,
                 color=AppColors.text_secondary,
             ),
-            FileExplorer(root_dir=SAMPLES_DIR, searching_enabled=True, expand=True),
+            FileExplorer(root_dir=SAMPLES_DIR, searching_enabled=True, height=420, expand=False),
+            ft.Text(
+                "SQLite table",
+                size=16,
+                weight=ft.FontWeight.W_600,
+                color=AppColors.text_primary,
+            ),
+            ft.Text(
+                "One table from a SQLite file. Pass the database path and the table name. "
+                "can_insert, can_update, and can_delete turn Add, Edit, and Delete on or off. "
+                "All three are on by default. The sample file is gallery_samples/sample.db, table items.",
+                size=13,
+                color=AppColors.text_secondary,
+            ),
+            SqliteTable(SAMPLES_DIR / "sample.db", "items", height=360),
         ],
     )
