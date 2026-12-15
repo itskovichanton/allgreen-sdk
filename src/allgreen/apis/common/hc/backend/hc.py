@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol, Dict
@@ -84,6 +85,42 @@ def warn(msg):
     return f"warning:{str(msg)}".strip()
 
 
+def logger_check_name(name: str) -> str:
+    slug = re.sub(r"[^0-9A-Za-z_]+", "_", str(name or "").strip()).strip("_")
+    return "_logger_idle_" + (slug or "logger")
+
+
+def late_logger_rows(idle: dict, limit_for) -> list[tuple[str, dict]]:
+    """One healthcheck row per logger that has been silent past its own limit.
+
+    A logger that has never written, or whose start time is unknown, is not late.
+    Loggers still inside the limit are omitted so they do not become cards.
+    """
+    rows = []
+    used = set()
+    for name, idle_ms in (idle or {}).items():
+        if idle_ms is None:
+            continue
+        limit_sec = int(limit_for(name))
+        if int(idle_ms) <= limit_sec * 1000:
+            continue
+        checker = logger_check_name(name)
+        base = checker
+        n = 2
+        while checker in used:
+            checker = f"{base}_{n}"
+            n += 1
+        used.add(checker)
+        rows.append((checker, {
+            str(name): {
+                "idle_ms": int(idle_ms),
+                "limit_sec": limit_sec,
+                "idle_too_long": True,
+            },
+        }))
+    return rows
+
+
 @bean
 class HealthCheckUsecaseImpl(HealthCheckUsecase):
     """Implementation: default checks, HTTP stats, and the doctor service user."""
@@ -106,7 +143,6 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         health.add_check(self._check_failed)
         health.add_check(self._lifetime)
         health.add_check(self._outcoming_requests_stats)
-        health.add_check(self._logger_idle)
         health.add_check(self._check_redis)
         health.add_check(self._server_stats)
 
@@ -116,28 +152,27 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
     def _lifetime(self):
         return True, str(datetime.now() - self._start)
 
-    def _logger_idle(self):
-        """Idle time of every logger handed out by LoggerService.
+    def _install_logger_checks(self):
+        """Replace logger checks with one top-level check per logger that is late.
 
-        ``idle_too_long`` is true when the silence is past that logger's limit
-        (5 minutes unless the Logs page saved another value, in seconds).
-        A logger with no lines yet counts idle time from the moment it was created.
+        Loggers appear after startup, so the list is rebuilt on every health snapshot.
+        ``passed`` stays true: a silent logger is a warning, not a failed service.
         """
-        rows = {}
-        too_long = False
-        for name, idle_ms in self.logger_service.get_logger_idle().items():
-            limit_sec = self.logger_idle_limits.limit_sec(name)
-            # A logger that has never emitted, and whose start time is unknown, is not late.
-            if idle_ms is None:
-                rows[name] = {"idle_ms": None, "limit_sec": limit_sec, "idle_too_long": False}
+        health = self._health
+        kept = []
+        for checker in list(health.checkers):
+            if str(getattr(checker, "__name__", "")).startswith("_logger_idle"):
+                health.cache.pop(checker, None)
                 continue
-            late = int(idle_ms) > limit_sec * 1000
-            too_long = too_long or late
-            rows[name] = {"idle_ms": int(idle_ms), "limit_sec": limit_sec, "idle_too_long": late}
-        payload = json.dumps(rows, ensure_ascii=True)
-        if too_long:
-            payload = warn(payload)
-        return True, payload
+            kept.append(checker)
+        health.checkers = kept
+        idle = self.logger_service.get_logger_idle()
+        for checker_name, row in late_logger_rows(idle, self.logger_idle_limits.limit_sec):
+            def _hc(row=row):
+                return True, warn(json.dumps(row, ensure_ascii=True))
+
+            _hc.__name__ = checker_name
+            health.add_check(_hc)
 
     def _outcoming_requests_stats(self):
         a = {session_name: {'stats_by_url': {url: v.summary() for url, v in stats.stats.items()},
@@ -197,6 +232,7 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
         """
         from src.allgreen.moments import stand_timezone
 
+        self._install_logger_checks()
         payload = json.loads(self._health.run()[0])
         if isinstance(payload, dict):
             payload["now"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")

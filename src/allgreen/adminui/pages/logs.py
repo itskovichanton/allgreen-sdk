@@ -198,7 +198,7 @@ class LogsPage:
             if not isinstance(cache, dict):
                 return
             for checker in list(cache):
-                if getattr(checker, "__name__", "") == "_logger_idle":
+                if str(getattr(checker, "__name__", "")).startswith("_logger_idle"):
                     cache.pop(checker, None)
 
         def _paint_idle() -> None:
