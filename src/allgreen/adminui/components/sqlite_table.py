@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ import flet as ft
 from src.allgreen.adminui.theme import AppColors, accent_button_style
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_PAGE_SIZE = 40
+_PAGE_SIZE = 100
 _ROW_BORDER = "#E2E8F0"
 _HEADER_BG = "#F8FAFC"
 
@@ -58,16 +57,72 @@ class SqliteTableStore:
             if _IDENT.match(row["name"] or "")
         ]
 
-    def page(self, offset: int, limit: int) -> tuple[int, list[dict]]:
-        cols = self.columns()
+    def page(
+        self,
+        offset: int,
+        limit: int,
+        *,
+        columns: list[SqlColumn] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        filters: dict[str, str] | None = None,
+    ) -> tuple[int, list[dict]]:
+        cols = columns if columns is not None else self.columns()
         select = ", ".join(quote_ident(col.name) for col in cols)
+        where, score, params = self._match(cols, filters or {})
+        direction = "DESC" if descending else "ASC"
+        if order_by:
+            sort = f"{quote_ident(order_by)} {direction}"
+        else:
+            sort = "rowid"
+        if score:
+            sort = f"({score}) DESC, {sort}"
+        count_params = list(params)
+        list_params = [*params, *params, limit, offset] if score else [*params, limit, offset]
         with self._connect() as conn:
-            total = conn.execute(f"SELECT COUNT(*) AS n FROM {self.table_sql}").fetchone()["n"]
+            total = conn.execute(
+                f"SELECT COUNT(*) AS n FROM {self.table_sql}{where}",
+                count_params,
+            ).fetchone()["n"]
             fetched = conn.execute(
-                f"SELECT rowid AS _ag_rowid, {select} FROM {self.table_sql} ORDER BY rowid LIMIT ? OFFSET ?",
-                (limit, offset),
+                f"SELECT rowid AS _ag_rowid, {select} FROM {self.table_sql}{where} ORDER BY {sort} LIMIT ? OFFSET ?",
+                list_params,
             ).fetchall()
         return int(total), [dict(row) for row in fetched]
+
+    def clear(self) -> int:
+        with self._connect() as conn:
+            self._require_table(conn)
+            cur = conn.execute(f"DELETE FROM {self.table_sql}")
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def execute(self, sql: str) -> str:
+        statement = (sql or "").strip()
+        if not statement:
+            raise ValueError("Enter SQL")
+        with self._connect() as conn:
+            try:
+                cur = conn.execute(statement)
+            except sqlite3.ProgrammingError as ex:
+                if "one statement" not in str(ex).lower():
+                    raise
+                conn.executescript(statement)
+                conn.commit()
+                return "Done"
+            if cur.description is None:
+                conn.commit()
+                changed = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
+                return f"{changed} rows changed"
+            names = [item[0] for item in cur.description]
+            fetched = cur.fetchmany(101)
+            more = len(fetched) > 100
+            lines = ["\t".join(names)]
+            for row in fetched[:100]:
+                lines.append("\t".join(_cell(value) for value in row))
+            if more:
+                lines.append("…")
+            return "\n".join(lines)
 
     def insert(self, columns: list[SqlColumn], values: dict[str, str]) -> None:
         names, params = self._write_pairs(columns, values, skip_empty_rowid=True)
@@ -99,6 +154,22 @@ class SqliteTableStore:
         with self._connect() as conn:
             conn.execute(f"DELETE FROM {self.table_sql} WHERE {where}", params)
             conn.commit()
+
+    def _match(self, columns: list[SqlColumn], filters: dict[str, str]) -> tuple[str, str, list]:
+        """Substring filters. Rows that match more columns come first."""
+        bits: list[str] = []
+        params: list[str] = []
+        for col in columns:
+            text = (filters.get(col.name) or "").strip()
+            if not text:
+                continue
+            expr = f"CAST({quote_ident(col.name)} AS TEXT) LIKE ? ESCAPE '\\'"
+            bits.append(f"(CASE WHEN {expr} THEN 1 ELSE 0 END)")
+            params.append(_like_param(text))
+        if not bits:
+            return "", "", []
+        score = " + ".join(bits)
+        return f" WHERE ({score}) > 0", score, params
 
     def _connect(self) -> sqlite3.Connection:
         if not self.path.is_file():
@@ -156,6 +227,11 @@ def _rowid_alias(col: SqlColumn) -> bool:
     return col.pk > 0 and col.type_name.upper() == "INTEGER"
 
 
+def _like_param(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _cell(value) -> str:
     if value is None:
         return ""
@@ -170,6 +246,9 @@ class SqliteTable(ft.Column):
     db_file is the database path. A relative path is resolved from the process working directory.
     table is the table name.
     can_insert, can_update, and can_delete show Add, Edit, and Delete. All three default to on.
+    can_sql shows a field that runs one SQL statement against this file. It defaults to off.
+    can_clear shows Clear, which deletes every row after a warning. It defaults to on.
+    max_rows_per_page is how many rows one page draws. It defaults to 100.
     """
 
     def __init__(
@@ -180,19 +259,26 @@ class SqliteTable(ft.Column):
         can_update: bool = True,
         can_insert: bool = True,
         can_delete: bool = True,
-        page_size: int = _PAGE_SIZE,
+        can_sql: bool = False,
+        can_clear: bool = True,
+        max_rows_per_page: int = _PAGE_SIZE,
         **kwargs,
     ):
         self._store = SqliteTableStore(db_file, table)
         self._can_update = bool(can_update)
         self._can_insert = bool(can_insert)
         self._can_delete = bool(can_delete)
-        self._page_size = page_size if page_size and page_size > 0 else _PAGE_SIZE
+        self._can_sql = bool(can_sql)
+        self._can_clear = bool(can_clear)
+        self._page_size = max_rows_per_page if max_rows_per_page and max_rows_per_page > 0 else _PAGE_SIZE
         self._page = 0
         self._total = 0
         self._columns: list[SqlColumn] = []
         self._rows: list[dict] = []
         self._error = ""
+        self._sort_column: str | None = None
+        self._sort_desc = True
+        self._filters: dict[str, str] = {}
         kwargs.setdefault("spacing", 8)
         super().__init__(**kwargs)
 
@@ -221,19 +307,53 @@ class SqliteTable(ft.Column):
             visible=self._can_insert,
             on_click=lambda _e: self._open_form(None),
         )
+        clear = ft.OutlinedButton(
+            content="Clear",
+            icon=ft.Icons.DELETE_SWEEP,
+            height=40,
+            visible=self._can_clear,
+            tooltip="Delete every row",
+            on_click=self._ask_clear,
+        )
+        self._search_btn = ft.IconButton(
+            icon=ft.Icons.SEARCH,
+            tooltip="Search",
+            on_click=self._open_search,
+        )
         toolbar = ft.Row(
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
                 add,
+                clear,
+                self._search_btn,
                 ft.IconButton(icon=ft.Icons.REFRESH, tooltip="Refresh", on_click=self._on_refresh),
                 self._prev,
                 self._page_label,
                 self._next,
             ],
         )
+        self._sql = ft.TextField(
+            hint_text="SQL",
+            expand=True,
+            dense=True,
+            visible=self._can_sql,
+            filled=True,
+            bgcolor=AppColors.field_fill,
+            border_radius=12,
+            on_submit=self._run_sql,
+        )
+        sql_row = ft.Row(
+            visible=self._can_sql,
+            spacing=8,
+            controls=[
+                self._sql,
+                ft.FilledButton("Run", height=40, style=accent_button_style(), on_click=self._run_sql),
+            ],
+        )
         self.controls = [
             toolbar,
+            sql_row,
             self._status,
             ft.Container(
                 expand=True,
@@ -254,11 +374,27 @@ class SqliteTable(ft.Column):
     def reload(self) -> None:
         try:
             self._columns = self._store.columns()
+            if self._sort_column and self._sort_column not in {col.name for col in self._columns}:
+                self._sort_column = None
             offset = self._page * self._page_size
-            self._total, self._rows = self._store.page(offset, self._page_size)
+            self._total, self._rows = self._store.page(
+                offset,
+                self._page_size,
+                columns=self._columns,
+                order_by=self._sort_column,
+                descending=self._sort_desc,
+                filters=self._filters,
+            )
             if self._rows == [] and self._page > 0:
                 self._page -= 1
-                self._total, self._rows = self._store.page(self._page * self._page_size, self._page_size)
+                self._total, self._rows = self._store.page(
+                    self._page * self._page_size,
+                    self._page_size,
+                    columns=self._columns,
+                    order_by=self._sort_column,
+                    descending=self._sort_desc,
+                    filters=self._filters,
+                )
             self._error = ""
         except Exception as ex:
             self._columns = []
@@ -278,7 +414,13 @@ class SqliteTable(ft.Column):
         self._page_label.value = f"{self._page + 1} / {pages}"
         self._prev.disabled = self._page <= 0
         self._next.disabled = (self._page + 1) * self._page_size >= self._total
-        self._status.value = self._error or f"{self._total} rows"
+        self._search_btn.icon_color = AppColors.accent if self._active_filters() else None
+        if self._error:
+            self._status.value = self._error
+        elif self._active_filters():
+            self._status.value = f"{self._total} matching rows"
+        else:
+            self._status.value = f"{self._total} rows"
         self._status.color = "#DC2626" if self._error else AppColors.text_secondary
         actions = 96 if (self._can_update or self._can_delete) else 0
         self._grid.width = 220 * len(self._columns) + actions
@@ -289,7 +431,18 @@ class SqliteTable(ft.Column):
         cells = []
         if self._can_update or self._can_delete:
             cells.append(self._cell("", header=True, width=96))
-        cells.extend(self._cell(col.name, header=True) for col in self._columns)
+        for col in self._columns:
+            label = col.name
+            if self._sort_column == col.name:
+                label = f"{col.name} {'↓' if self._sort_desc else '↑'}"
+            cells.append(
+                self._cell(
+                    label,
+                    header=True,
+                    tooltip=col.name,
+                    on_click=lambda _e, name=col.name: self._sort_by(name),
+                )
+            )
         return cells
 
     def _body_rows(self) -> list[ft.Control]:
@@ -336,11 +489,21 @@ class SqliteTable(ft.Column):
             )
         return ft.Container(width=96, content=ft.Row(spacing=0, tight=True, controls=buttons))
 
-    def _cell(self, text: str, *, header: bool = False, width: float = 220) -> ft.Control:
+    def _cell(
+        self,
+        text: str,
+        *,
+        header: bool = False,
+        width: float = 220,
+        tooltip: str | None = None,
+        on_click=None,
+    ) -> ft.Control:
         return ft.Container(
             width=width,
             padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-            tooltip=text or None,
+            tooltip=tooltip if tooltip is not None else (text or None),
+            ink=on_click is not None,
+            on_click=on_click,
             content=ft.Text(
                 text,
                 size=12 if header else 13,
@@ -349,6 +512,145 @@ class SqliteTable(ft.Column):
                 no_wrap=True,
                 overflow=ft.TextOverflow.ELLIPSIS,
             ),
+        )
+
+    def _active_filters(self) -> dict[str, str]:
+        return {name: text for name, text in self._filters.items() if (text or "").strip()}
+
+    def _sort_by(self, name: str) -> None:
+        if self._sort_column == name:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_column = name
+            self._sort_desc = True
+        self._page = 0
+        self.reload()
+        self._push()
+
+    def _run_sql(self, _e=None) -> None:
+        try:
+            message = self._store.execute(self._sql.value or "")
+        except Exception as ex:
+            self._error = str(ex) or "SQL failed"
+            self._paint()
+            self._push()
+            return
+        self._page = 0
+        self.reload()
+        self._status.value = message.split("\n", 1)[0] if "\n" in message else message
+        self._push()
+        page = self.page
+        if page is None or "\n" not in message:
+            return
+        page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                title=ft.Text("SQL result"),
+                content=ft.Text(message, selectable=True, size=12, font_family="monospace"),
+                actions=[ft.TextButton("Close", on_click=lambda _e: page.pop_dialog())],
+            )
+        )
+
+    def _open_search(self, _e=None) -> None:
+        page = self.page
+        if page is None or not self._columns:
+            return
+        fields = {
+            col.name: ft.TextField(
+                label=col.name,
+                value=self._filters.get(col.name, ""),
+                filled=True,
+                bgcolor=AppColors.field_fill,
+                border_radius=12,
+            )
+            for col in self._columns
+        }
+        err = ft.Text("", size=12, color="#DC2626")
+
+        def close(_e=None):
+            page.pop_dialog()
+
+        def apply_search(_e=None):
+            self._filters = {name: field.value or "" for name, field in fields.items()}
+            self._page = 0
+            close()
+            self.reload()
+            self._push()
+
+        def clear_search(_e=None):
+            self._filters = {}
+            self._page = 0
+            close()
+            self.reload()
+            self._push()
+
+        page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                title=ft.Text("Search"),
+                content=ft.Column(
+                    tight=True,
+                    scroll=ft.ScrollMode.AUTO,
+                    width=420,
+                    height=min(360, 56 * max(1, len(fields)) + 48),
+                    spacing=12,
+                    controls=[
+                        ft.Text(
+                            "Fill any columns. A row ranks higher when more of those values occur in it.",
+                            size=13,
+                            color=AppColors.text_secondary,
+                        ),
+                        *fields.values(),
+                        err,
+                    ],
+                ),
+                actions=[
+                    ft.TextButton("Clear", on_click=clear_search),
+                    ft.TextButton("Cancel", on_click=close),
+                    ft.FilledButton("Search", style=accent_button_style(), on_click=apply_search),
+                ],
+                actions_alignment=ft.MainAxisAlignment.END,
+            )
+        )
+
+    def _ask_clear(self, _e=None) -> None:
+        page = self.page
+        if page is None:
+            return
+
+        def close(_e=None):
+            page.pop_dialog()
+
+        def confirm(_e=None):
+            try:
+                removed = self._store.clear()
+            except Exception as ex:
+                close()
+                self._error = str(ex) or "Clear failed"
+                self._paint()
+                self._push()
+                return
+            close()
+            self._page = 0
+            self._filters = {}
+            self.reload()
+            self._status.value = f"Cleared {removed} rows"
+            self._push()
+
+        page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                title=ft.Text("Clear table?"),
+                content=ft.Text(
+                    f"Every row in {self._store.table} will be deleted. This cannot be undone.",
+                    color="#DC2626",
+                ),
+                actions=[
+                    ft.TextButton("Cancel", on_click=close),
+                    ft.FilledButton("Clear", on_click=confirm),
+                ],
+                actions_alignment=ft.MainAxisAlignment.END,
+            )
         )
 
     def _on_refresh(self, _e=None) -> None:

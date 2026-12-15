@@ -49,10 +49,13 @@ def component_gallery() -> ft.Control:
             ft.Text(
                 "One table from a SQLite file. Pass the database path and the table name. "
                 "can_insert, can_update, and can_delete turn Add, Edit, and Delete on or off. "
-                "All three are on by default. The sample file is gallery_samples/sample.db, table items.",
+                "can_clear deletes every row after a warning. can_sql adds a field that runs SQL. "
+                "A page shows at most max_rows_per_page rows (100). Click a column header to sort. "
+                "Search ranks rows by how many column values contain the text you type. "
+                "The sample file is gallery_samples/sample.db, table items.",
                 size=13,
                 color=AppColors.text_secondary,
             ),
-            SqliteTable(SAMPLES_DIR / "sample.db", "items", height=360),
+            SqliteTable(SAMPLES_DIR / "sample.db", "items", height=360, can_sql=True),
         ],
     )
