@@ -7,6 +7,8 @@ Two kinds:
 * calendar — a new send is required every day, week, month or year, by a
   clock time (``register_by``). A send closes only the period it falls in.
   Yesterday's send does not count today.
+* cron — a five-field cron expression (``register_cron``). Each fire is its
+  own deadline. A send closes the fire whose window it falls in.
 
 Overdue moments appear in healthcheck (warning or fail when critical=True).
 
@@ -30,6 +32,7 @@ from src.mybootstrap_ioc_itskovichanton.ioc import bean
 from src.mybootstrap_mvc_itskovichanton.exceptions import CoreException, ERR_REASON_VALIDATION
 
 from src.allgreen.apis.common.hc.backend.hc import HealthCheckUsecase, warn
+from src.allgreen.cron import next_fire, normalize_cron, previous_fire
 
 
 # Calendar period closed by one send. Empty schedule means an interval moment.
@@ -53,6 +56,8 @@ class _Moment:
     due_weekday: int = 0
     due_day: int = 1
     due_month: int = 1
+    # Five-field cron when ``schedule`` is ``cron``. Empty for the other kinds.
+    cron: str = ""
     text: str = ""
     checklist: str = ""
     checklist_title: str = ""
@@ -78,6 +83,7 @@ class MomentView:
     due_weekday: int = 0
     due_day: int = 1
     due_month: int = 1
+    cron: str = ""
     text: str = ""
     deadline: datetime.datetime | None = None
     done_this_period: bool = False
@@ -199,6 +205,33 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
     late_at = deadline + datetime.timedelta(minutes=tolerance_minutes(moment))
     overdue = now > late_at and not done
     return overdue, deadline, done
+
+
+def cron_moment_status(now: datetime.datetime, moment: _Moment):
+    """The open cron fire.
+
+    A send closes the latest fire at or before that send. The moment is overdue
+    only after that fire plus its late tolerance, and only when no send closed it.
+    The deadline is the next fire once the last one is closed, otherwise the last fire.
+    """
+    expression = moment.cron or ""
+    if not expression:
+        return True, None, False
+    last = previous_fire(expression, now)
+    prev = previous_fire(expression, last - datetime.timedelta(minutes=1)) if last is not None else None
+    nxt = next_fire(expression, now)
+    tolerance = datetime.timedelta(minutes=tolerance_minutes(moment))
+    window_start = prev if prev is not None else (last - datetime.timedelta(days=366) if last is not None else None)
+    covered = (
+        last is not None
+        and window_start is not None
+        and window_start < moment.happened_at <= last + tolerance
+    )
+    if covered:
+        return False, nxt or last, True
+    if last is not None and now > last + tolerance:
+        return True, last, False
+    return False, last or nxt, False
 
 
 def _named_zone(name: str | None) -> str | None:
@@ -325,11 +358,20 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
                 actual = None
             else:
                 actual = _iso(view.happened_at)
+            if view.schedule == "cron":
+                kind = "cron"
+                expected = _iso(view.deadline) or ""
+            elif view.schedule:
+                kind = "calendar"
+                expected = view.due_at or ""
+            else:
+                kind = "interval"
+                expected = view.due_at or ""
             step = {
                 "name": view.name,
                 "action": view.text or view.name,
-                "kind": "calendar" if view.schedule else "interval",
-                "expected_at": view.due_at or "",
+                "kind": kind,
+                "expected_at": expected,
                 "gap_hours": round(float(view.gap_hours or 0), 6),
                 "schedule": view.schedule or "",
                 "due_weekday": int(view.due_weekday or 0),
@@ -340,6 +382,12 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
                 "status": status,
                 "sort": index,
             }
+            if view.schedule == "cron" and view.cron:
+                step["cron"] = view.cron
+            # A demo can report one outcome per fire. The checklist keeps those
+            # tones when it expands the expression into rows.
+            if isinstance(view.extra, list):
+                step["outcomes"] = view.extra
             if view.late_tolerance_min is not None:
                 step["late_tolerance_min"] = tolerance_minutes(view)
             steps.append(step)
@@ -447,6 +495,41 @@ class Moments:
             checklist_title=checklist_title,
         )
 
+    @log("register-cron", _action="notify-happened")
+    def register_cron(
+            self,
+            name,
+            cron: str,
+            *,
+            text: str = "",
+            critical: bool = False,
+            checklist: str = "",
+            checklist_title: str = "",
+    ):
+        """Create a cron moment if missing. A later call leaves the stored expression alone.
+
+        ``cron`` is five fields: minute, hour, day of month, month, weekday.
+        Sunday is 0 or 7. The first stamp is the previous fire, so the open
+        deadline is the next one. ``set_cron`` changes the expression later.
+        """
+        existing = self._moments.get(name)
+        if existing is not None:
+            return self._repair_placeholder(name, existing)
+        expression = normalize_cron(cron)
+        now = datetime.datetime.now()
+        opened = previous_fire(expression, now) or (now - datetime.timedelta(days=1))
+        return self.happened(
+            name,
+            extra=text or None,
+            when=opened,
+            critical=critical,
+            schedule="cron",
+            text=text or "",
+            checklist=checklist,
+            checklist_title=checklist_title,
+            cron=expression,
+        )
+
     @log("moments", _action="notify-happened")
     def happened(
             self,
@@ -465,12 +548,13 @@ class Moments:
             checklist_title: str = "",
             result: str | None = None,
             ok: bool = True,
+            cron: str = "",
     ):
         """Record that the event occurred now (or at ``when``).
 
-        The gap, the calendar schedule, and the checklist group are applied only when
-        the moment does not exist yet. A later call keeps them, moves ``happened_at``,
-        and replaces ``result`` when one is passed.
+        The gap, the calendar schedule, the cron expression, and the checklist group
+        are applied only when the moment does not exist yet. A later call keeps them,
+        moves ``happened_at``, and replaces ``result`` when one is passed.
 
         ``ok=False`` marks this attempt as a failure. The checklist step stays
         ``error`` until a later call records success.
@@ -486,6 +570,7 @@ class Moments:
             due_weekday = int(existing.due_weekday or 0)
             due_day = int(existing.due_day or 1)
             due_month = int(existing.due_month or 1)
+            cron = existing.cron or ""
             text = existing.text or ""
             checklist = existing.checklist or ""
             checklist_title = existing.checklist_title or ""
@@ -508,6 +593,7 @@ class Moments:
                 due_weekday=due_weekday,
                 due_day=due_day,
                 due_month=due_month,
+                cron=cron or "",
                 text=text or "",
                 checklist=(checklist or "").strip(),
                 checklist_title=checklist_title or "",
@@ -552,7 +638,9 @@ class Moments:
         schedule = moment.schedule or ""
         deadline = None
         done = False
-        if schedule:
+        if schedule == "cron":
+            overdue, deadline, done = cron_moment_status(now, moment)
+        elif schedule:
             overdue, deadline, done = calendar_status(now, moment)
         else:
             limit = datetime.timedelta(hours=gap) + datetime.timedelta(minutes=tolerance_minutes(moment))
@@ -570,6 +658,7 @@ class Moments:
             due_weekday=int(moment.due_weekday or 0),
             due_day=int(moment.due_day or 1),
             due_month=int(moment.due_month or 1),
+            cron=moment.cron or "",
             text=moment.text or "",
             deadline=deadline,
             done_this_period=done,
@@ -614,6 +703,21 @@ class Moments:
         moment.due_weekday = weekday
         moment.due_day = day
         moment.due_month = month
+        moment.cron = ""
+        if text is not None:
+            moment.text = text
+        self._moments.set(name, moment)
+        self._drop_health_cache()
+        return moment
+
+    def set_cron(self, name: str, cron: str, *, text: str | None = None):
+        """Replace the cron expression. The last send stays where it was."""
+        expression = normalize_cron(cron)
+        moment = self._moments.get(name)
+        if moment is None:
+            raise CoreException(message=f"Moment '{name}' is not registered", reason=ERR_REASON_VALIDATION)
+        moment.schedule = "cron"
+        moment.cron = expression
         if text is not None:
             moment.text = text
         self._moments.set(name, moment)

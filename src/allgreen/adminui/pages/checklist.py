@@ -266,9 +266,21 @@ class ChecklistPage:
             )
             every_dd = _dropdown(
                 "Every",
-                view.schedule,
-                [("day", "Day"), ("week", "Week"), ("month", "Month"), ("year", "Year")],
+                view.schedule if view.schedule in ("day", "week", "month", "year", "cron") else "day",
+                [("day", "Day"), ("week", "Week"), ("month", "Month"), ("year", "Year"), ("cron", "Cron")],
                 width=140,
+            )
+            cron_field = ft.TextField(
+                label="Cron",
+                value=view.cron or "",
+                width=280,
+                hint_text="*/30 * * * *",
+                filled=True,
+                bgcolor=AppColors.field_fill,
+                border_color=ft.Colors.TRANSPARENT,
+                focused_border_color=AppColors.accent,
+                border_radius=12,
+                color=AppColors.text_primary,
             )
             week_dd = _dropdown("Weekday", str(view.due_weekday), _WEEKDAYS, width=160)
             month_dd = _dropdown("Month", str(view.due_month), _MONTHS, width=160)
@@ -280,24 +292,32 @@ class ChecklistPage:
 
             def sync_every(_event=None):
                 kind = every_dd.value or "day"
+                cron = kind == "cron"
+                cron_field.visible = cron
                 week_dd.visible = kind == "week"
                 day_field.visible = kind in ("month", "year")
                 month_dd.visible = kind == "year"
+                hour_field.visible = not cron
+                minute_field.visible = not cron
+                second_field.visible = not cron
 
             every_dd.on_select = lambda _e: (sync_every(), page.update())
             sync_every()
 
             def save(_event, name=view.name):
                 try:
-                    self.moments.set_schedule(
-                        name,
-                        every=every_dd.value or "day",
-                        at=f"{_int_field(hour_field.value):02d}:{_int_field(minute_field.value):02d}:{_int_field(second_field.value):02d}",
-                        weekday=int(week_dd.value or 0),
-                        day=_int_field(day_field.value) or 1,
-                        month=int(month_dd.value or 1),
-                        text=text_field.value or "",
-                    )
+                    if (every_dd.value or "day") == "cron":
+                        self.moments.set_cron(name, cron_field.value or "", text=text_field.value or "")
+                    else:
+                        self.moments.set_schedule(
+                            name,
+                            every=every_dd.value or "day",
+                            at=f"{_int_field(hour_field.value):02d}:{_int_field(minute_field.value):02d}:{_int_field(second_field.value):02d}",
+                            weekday=int(week_dd.value or 0),
+                            day=_int_field(day_field.value) or 1,
+                            month=int(month_dd.value or 1),
+                            text=text_field.value or "",
+                        )
                     self.moments.set_late_tolerance(name, _int_field(late_field.value))
                     fresh = self.moments.get(name)
                     if fresh is None:
@@ -322,6 +342,7 @@ class ChecklistPage:
                         vertical_alignment=ft.CrossAxisAlignment.END,
                         controls=[
                             every_dd,
+                            cron_field,
                             week_dd,
                             month_dd,
                             day_field,
@@ -396,6 +417,7 @@ class ChecklistPage:
                     "Each moment the service registers is listed here. "
                     "An interval is how long may pass before the next event. "
                     "A calendar moment needs a new send every day, week, month or year, by the clock time. "
+                    "Cron is five fields (minute hour day month weekday), for example */30 * * * *. "
                     "Open a row to edit it. The list shows 40 moments at a time. "
                     "Saving keeps the last send and recalculates whether this period is already due.",
                     size=14,
@@ -465,6 +487,17 @@ def _meta(view) -> str:
 
 
 def _detail(view) -> str:
+    if view.schedule == "cron":
+        if not view.ok:
+            state = "last attempt failed"
+        elif view.done_this_period:
+            state = "last fire was recorded"
+        elif view.overdue:
+            state = "overdue, the last fire was missed"
+        else:
+            state = "waiting for the next fire"
+        expression = view.cron or "cron"
+        return f"{expression} · last send {view.happened_at} · due {view.deadline} · {state}"
     if view.schedule:
         if not view.ok:
             state = "last attempt failed"
@@ -485,7 +518,10 @@ def _save_button(save) -> ft.FilledButton:
 
 def _clock(due_at: str) -> tuple[int, int, int]:
     parts = (due_at or "13:00:00").split(":")
-    nums = [int(p) for p in parts if p != ""]
+    try:
+        nums = [int(p) for p in parts if p != ""]
+    except ValueError:
+        return 0, 0, 0
     while len(nums) < 3:
         nums.append(0)
     return nums[0], nums[1], nums[2]
