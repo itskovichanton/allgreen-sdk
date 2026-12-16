@@ -318,9 +318,10 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
         steps = []
         for index, view in enumerate(members):
             status = step_status(view)
-            # A calendar send from another period does not fill today's actual time.
-            # An interval moment always shows its last event.
-            if view.schedule and status != "success":
+            # A calendar slot with no result yet has no actual time. Success and
+            # error are recorded outcomes, so the page keeps that tone only when
+            # it can see when the outcome happened.
+            if view.schedule and status not in ("success", "error"):
                 actual = None
             else:
                 actual = _iso(view.happened_at)

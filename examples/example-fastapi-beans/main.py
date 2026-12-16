@@ -15,10 +15,13 @@ def _bootstrap() -> None:
     entries = [here]
     if (repo / "src" / "allgreen" / "infra_middleware.py").is_file():
         entries.append(repo)
+    # The checkout has to win over an already installed copy of the SDK.
+    # A path that is only appended later still loses to site-packages.
     for path in reversed(entries):
         entry = str(path)
-        if entry not in sys.path:
-            sys.path.insert(0, entry)
+        if entry in sys.path:
+            sys.path.remove(entry)
+        sys.path.insert(0, entry)
 
 
 _bootstrap()

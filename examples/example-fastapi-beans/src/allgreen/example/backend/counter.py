@@ -12,6 +12,8 @@ from src.allgreen.moments import Moments
 GAP_HOURS = 10 / 3600
 MOMENT = "Counter has not been updated for 10 seconds"
 MESSAGE = MOMENT
+# Daily credit-history steps. Drop them so the checklist no longer shows those cards.
+RETIRED = ("kib-packet", "kib-dropbox", "kib-receipt", "kib-reply", "kib-files")
 
 
 @bean
@@ -25,46 +27,9 @@ class Counter:
             MOMENT,
             next_moment_within_dur_hours=GAP_HOURS,
         )
-        self.moments.register_by(
-            "kib-packet",
-            every="day",
-            at="09:00",
-            text="Credit history packet sent",
-            checklist="kib-exchange",
-            checklist_title="Scheduled credit-history exchange",
-        )
-        self.moments.register_by(
-            "kib-dropbox",
-            every="day",
-            at="09:05",
-            text="Credit history packet uploaded to Dropbox",
-            checklist="kib-exchange",
-            checklist_title="Scheduled credit-history exchange",
-        )
-        self.moments.register_by(
-            "kib-receipt",
-            every="day",
-            at="09:10",
-            text="Receipt for the credit history packet received",
-            checklist="kib-exchange",
-            checklist_title="Scheduled credit-history exchange",
-        )
-        self.moments.register_by(
-            "kib-reply",
-            every="day",
-            at="09:20",
-            text="Reply for the credit history packet received",
-            checklist="kib-exchange",
-            checklist_title="Scheduled credit-history exchange",
-        )
-        self.moments.register_by(
-            "kib-files",
-            every="day",
-            at="13:00",
-            text="Credit history files must be sent by 13:00",
-            checklist="kib-files",
-            checklist_title="Daily bureau file send",
-        )
+        for name in RETIRED:
+            if self.moments.get(name) is not None:
+                self.moments.reset(name)
         self._tick()
 
     def start(self, _call=None) -> dict:

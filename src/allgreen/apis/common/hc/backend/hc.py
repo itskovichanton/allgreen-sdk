@@ -166,7 +166,11 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
                 continue
             kept.append(checker)
         health.checkers = kept
-        idle = self.logger_service.get_logger_idle()
+        # Older framework builds have no per-logger idle map. Skip the checks.
+        getter = getattr(self.logger_service, "get_logger_idle", None)
+        if getter is None:
+            return
+        idle = getter()
         for checker_name, row in late_logger_rows(idle, self.logger_idle_limits.limit_sec):
             def _hc(row=row):
                 return True, warn(json.dumps(row, ensure_ascii=True))
