@@ -11,6 +11,7 @@ from src.mybootstrap_core_itskovichanton.events import exit_signal
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 
 from src.allgreen.cron import cron_fires
+from src.allgreen.example.backend.moment_flags import MomentFlags
 from src.allgreen.moments import Moments, _iso
 
 # 08:30, 14:30, and 21:30 every day. Two days ahead is six fires.
@@ -36,8 +37,13 @@ class CronDemo:
     """Keeps the demo cron moment and the outcome of each fire it has reached."""
 
     moments: Moments
+    flags: MomentFlags
 
     def init(self):
+        if not self.flags.cron:
+            if self.moments.get(NAME) is not None:
+                self.moments.reset(NAME)
+            return
         self._publish()
         self._loop()
 

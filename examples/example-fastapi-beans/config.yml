@@ -16,4 +16,11 @@ ui:
 infra:
   webui_on: true
 
+# Registration of the moment kinds this example uses. False removes that kind
+# and stops writing it. True is the default when a key is omitted.
+moments:
+  interval: true   # counter gap: "Counter has not been updated for 10 seconds"
+  calendar: true   # 30-minute status card, today and tomorrow
+  cron: true       # 08:30, 14:30, and 21:30 every day
+
 dev: {}

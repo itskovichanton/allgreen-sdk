@@ -12,6 +12,7 @@ from fastcore.parallel import threaded
 from src.mybootstrap_core_itskovichanton.events import exit_signal
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 
+from src.allgreen.example.backend.moment_flags import MomentFlags
 from src.allgreen.moments import Moments
 
 SLOT = datetime.timedelta(minutes=30)
@@ -66,13 +67,22 @@ class StatusDemo:
     """Keeps one demo-interval moment per 30-minute slot."""
 
     moments: Moments
+    flags: MomentFlags
 
     def init(self):
         for name in RETIRED:
             if self.moments.get(name) is not None:
                 self.moments.reset(name)
+        if not self.flags.calendar:
+            self._clear()
+            return
         self._publish()
         self._loop()
+
+    def _clear(self):
+        for view in self.moments.list_moments():
+            if view.name.startswith("demo-interval-"):
+                self.moments.reset(view.name)
 
     def _publish(self):
         now = datetime.datetime.now()

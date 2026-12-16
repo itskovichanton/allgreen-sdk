@@ -6,6 +6,7 @@ from fastcore.parallel import threaded
 from src.mybootstrap_core_itskovichanton.events import exit_signal
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 
+from src.allgreen.example.backend.moment_flags import MomentFlags
 from src.allgreen.moments import Moments
 
 # Moments stores the allowed gap in hours. Ten seconds is 10/3600 of an hour.
@@ -19,17 +20,22 @@ RETIRED = ("kib-packet", "kib-dropbox", "kib-receipt", "kib-reply", "kib-files")
 @bean
 class Counter:
     moments: Moments
+    flags: MomentFlags
 
     def init(self):
         self.value = 0
         self.running = False
-        self.moments.register(
-            MOMENT,
-            next_moment_within_dur_hours=GAP_HOURS,
-        )
         for name in RETIRED:
             if self.moments.get(name) is not None:
                 self.moments.reset(name)
+        if not self.flags.interval:
+            if self.moments.get(MOMENT) is not None:
+                self.moments.reset(MOMENT)
+        else:
+            self.moments.register(
+                MOMENT,
+                next_moment_within_dur_hours=GAP_HOURS,
+            )
         self._tick()
 
     def start(self, _call=None) -> dict:
@@ -45,6 +51,8 @@ class Counter:
         return {"running": self.running, "value": self.value, "message": MESSAGE}
 
     def _mark(self):
+        if not self.flags.interval:
+            return
         self.moments.happened(
             MOMENT,
             extra=MESSAGE,
