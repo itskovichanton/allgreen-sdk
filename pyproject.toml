@@ -16,6 +16,7 @@ dependencies = [
     "argon2-cffi",
     "basicauth",
     "boto3",
+    "cryptography",
     "dacite",
     "dataclasses-json",
     "event-bus",

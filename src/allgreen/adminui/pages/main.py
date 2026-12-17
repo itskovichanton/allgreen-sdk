@@ -6,9 +6,11 @@ import flet as ft
 from src.mybootstrap_ioc_itskovichanton.config import ConfigService
 from src.mybootstrap_ioc_itskovichanton.ioc import bean
 
+from src.allgreen.adminui.components.cert_manager import CertManagerControl
 from src.allgreen.adminui.pages.nav import AppNav, NavItem
 from src.allgreen.adminui.pages.shell import AppShell, current_user
 from src.allgreen.adminui.theme import AppColors, accent_button_style, apply_theme
+from src.allgreen.certs import CertManager
 
 __all__ = [
     "MainContent",
@@ -49,6 +51,7 @@ class DefaultMainContent(MainContent):
     app_shell: AppShell
     app_nav: AppNav
     config_service: ConfigService
+    certs: CertManager
 
     def body(self, page: ft.Page) -> ft.Control:
         user = current_user(page)
@@ -57,22 +60,34 @@ class DefaultMainContent(MainContent):
             for item in self.app_nav.items()
             if item.route != "/main" and self.app_nav.visible_to(item, user)
         ]
+        controls: list[ft.Control] = [
+            ft.Text(self.app_shell.app_name, size=28, weight=ft.FontWeight.W_700, color=AppColors.text_primary),
+            ft.Text(
+                "This service has no home page of its own. The facts below are this process. "
+                "Each card is a page in the menu.",
+                size=14,
+                color=AppColors.text_secondary,
+            ),
+            self._facts(),
+            ft.Text("Pages", size=18, weight=ft.FontWeight.W_700, color=AppColors.text_primary),
+            ft.Column(spacing=10, controls=[self._page_card(page, item) for item in pages]),
+        ]
+        if self.certs.slots():
+            controls.extend([
+                ft.Text("Certificates", size=18, weight=ft.FontWeight.W_700, color=AppColors.text_primary),
+                ft.Text(
+                    "Upload a certificate and mark it current. "
+                    "The process keeps the certificate it loaded at startup until it is restarted.",
+                    size=13,
+                    color=AppColors.text_secondary,
+                ),
+                CertManagerControl(self.certs).build(page),
+            ])
         return ft.Column(
             expand=True,
             scroll=ft.ScrollMode.AUTO,
             spacing=28,
-            controls=[
-                ft.Text(self.app_shell.app_name, size=28, weight=ft.FontWeight.W_700, color=AppColors.text_primary),
-                ft.Text(
-                    "This service has no home page of its own. The facts below are this process. "
-                    "Each card is a page in the menu.",
-                    size=14,
-                    color=AppColors.text_secondary,
-                ),
-                self._facts(),
-                ft.Text("Pages", size=18, weight=ft.FontWeight.W_700, color=AppColors.text_primary),
-                ft.Column(spacing=10, controls=[self._page_card(page, item) for item in pages]),
-            ],
+            controls=controls,
         )
 
     def _facts(self) -> ft.Control:

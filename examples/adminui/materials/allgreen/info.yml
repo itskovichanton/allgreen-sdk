@@ -1,0 +1,10 @@
+title: ИНН-ГНИВЦ
+repo: https://git.molbulak.ru/a.itskovich/inn.git
+tags:
+  - extinfo
+  - inn
+files:
+  - title: Документация
+    name: inndoc.docx
+links:
+  - title: 
