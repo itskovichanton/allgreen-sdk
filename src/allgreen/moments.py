@@ -16,6 +16,10 @@ The schedule is stored on the first ``register`` / ``register_by`` / ``happened`
 Later calls keep it, so the admin Checklist can change it without the service
 code writing the original value back.
 
+``moments.strategy`` in config.yml is the strategy generation, 0, 1, 2, ….
+When that number increases, every stored card from an older generation is
+deleted once. A later restart leaves the new cards in place.
+
 ``/healthcheck`` also carries a ``checklists`` section: one card per group of
 moments, with the step status the platform stores and shows.
 """
@@ -65,6 +69,9 @@ class _Moment:
     ok: bool = True
     # None means "Late after" has not been set on this moment. The form shows the default.
     late_tolerance_min: int | None = None
+    # Strategy generation from ``moments.strategy``. Older generations are removed
+    # when the configured number increases.
+    strategy: int = 0
 
 
 @dataclass
@@ -92,6 +99,7 @@ class MomentView:
     result: str = ""
     ok: bool = True
     late_tolerance_min: int | None = None
+    strategy: int = 0
 
 
 def tolerance_minutes(moment) -> int:
@@ -207,31 +215,47 @@ def calendar_status(now: datetime.datetime, moment: _Moment):
     return overdue, deadline, done
 
 
-def cron_moment_status(now: datetime.datetime, moment: _Moment):
-    """The open cron fire.
+def _fire_covered(happened: datetime.datetime, fire: datetime.datetime, previous: datetime.datetime | None, tolerance: datetime.timedelta) -> bool:
+    """A send closes the fire it falls in, and stays on time until that fire plus tolerance."""
+    start = previous if previous is not None else fire - datetime.timedelta(days=366)
+    return start < happened <= fire + tolerance
 
-    A send closes the latest fire at or before that send. The moment is overdue
-    only after that fire plus its late tolerance, and only when no send closed it.
-    The deadline is the next fire once the last one is closed, otherwise the last fire.
+
+def cron_moment_status(now: datetime.datetime, moment: _Moment):
+    """The open cron fire, with late tolerance.
+
+    A send closes the latest fire at or before that send. That fire stays open
+    until its own late tolerance has passed. A newer fire does not forgive an
+    earlier one that is still unpaid, and a closed fire makes everything before
+    it history. The moment is overdue when the newest unpaid fire is past its
+    tolerance. The deadline is that fire, or the next fire when the latest one
+    is already closed.
     """
     expression = moment.cron or ""
     if not expression:
         return True, None, False
     last = previous_fire(expression, now)
-    prev = previous_fire(expression, last - datetime.timedelta(minutes=1)) if last is not None else None
-    nxt = next_fire(expression, now)
+    if last is None:
+        return True, None, False
     tolerance = datetime.timedelta(minutes=tolerance_minutes(moment))
-    window_start = prev if prev is not None else (last - datetime.timedelta(days=366) if last is not None else None)
-    covered = (
-        last is not None
-        and window_start is not None
-        and window_start < moment.happened_at <= last + tolerance
-    )
-    if covered:
-        return False, nxt or last, True
-    if last is not None and now > last + tolerance:
-        return True, last, False
-    return False, last or nxt, False
+    happened = moment.happened_at
+    nxt = next_fire(expression, now)
+    fire = last
+    open_deadline = None
+    # One step per minute is the densest cron. Stop after a week of those.
+    for _ in range(8 * 24 * 60):
+        previous = previous_fire(expression, fire - datetime.timedelta(minutes=1))
+        if _fire_covered(happened, fire, previous, tolerance):
+            break
+        if now > fire + tolerance:
+            return True, fire, False
+        open_deadline = fire
+        if previous is None:
+            break
+        fire = previous
+    if open_deadline is not None:
+        return False, open_deadline, False
+    return False, nxt or last, True
 
 
 def _named_zone(name: str | None) -> str | None:
@@ -405,12 +429,13 @@ def build_checklists(views: list[MomentView]) -> list[dict]:
             "title": titles.get(key) or "Checklist",
             "status": process_status([step["status"] for step in steps]),
             "started_at": started,
+            "strategy": int(getattr(members[0], "strategy", 0) or 0),
             "steps": steps,
         })
     return cards
 
 
-@bean
+@bean(strategy=("moments.strategy", int, 0))
 class Moments:
     """Hash ``{app}:moments``. ``register`` creates an old event so health fails until ``happened`` is called."""
 
@@ -419,9 +444,42 @@ class Moments:
 
     def init(self, **kwargs):
         self._moments = self.rds.make_map(hname="moments", value_class=_Moment)
+        self._apply_strategy_version()
         health = self.healthcheck_uc.get_health()
         health.add_check(self._important_moments)
         health.add_section("checklists", self._checklists_section)
+
+    def _configured_strategy(self) -> int:
+        try:
+            version = int(getattr(self, "strategy", 0) or 0)
+        except (TypeError, ValueError):
+            version = 0
+        return max(0, version)
+
+    def _strategy_key(self) -> str:
+        return f"{self.rds.config_service.app_name()}:moments-strategy"
+
+    def _stored_strategy(self) -> int:
+        raw = self.rds.get().get(self._strategy_key())
+        if raw is None:
+            return 0
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            return 0
+
+    def _apply_strategy_version(self) -> None:
+        """Drop cards from older strategy generations when config moves forward."""
+        version = self._configured_strategy()
+        if version <= self._stored_strategy():
+            return
+        for name, moment in list(self._moments.get_all().items()):
+            if int(getattr(moment, "strategy", 0) or 0) < version:
+                self._moments.delete(name)
+        self.rds.get().set(self._strategy_key(), str(version))
+        self._drop_health_cache()
 
     def reset(self, name):
         """Remove a moment from Redis (check no longer participates in health)."""
@@ -575,10 +633,12 @@ class Moments:
             checklist = existing.checklist or ""
             checklist_title = existing.checklist_title or ""
             tolerance = existing.late_tolerance_min
+            strategy = int(getattr(existing, "strategy", 0) or 0)
             if result is None:
                 result = existing.result or ""
         else:
             gap = next_moment_within_dur_hours
+            strategy = self._configured_strategy()
             if result is None:
                 result = ""
         self._moments.set(
@@ -600,6 +660,7 @@ class Moments:
                 result=result or "",
                 ok=bool(ok),
                 late_tolerance_min=tolerance,
+                strategy=strategy,
             ),
         )
         return self._moments.get(name)
@@ -667,6 +728,7 @@ class Moments:
             result=moment.result or "",
             ok=bool(moment.ok),
             late_tolerance_min=moment.late_tolerance_min,
+            strategy=int(getattr(moment, "strategy", 0) or 0),
         )
 
     def set_next_within(self, name: str, hours: float):
