@@ -67,6 +67,50 @@ class _ExCounter:
     remains: int = 10
 
 
+_CERT_EXPIRATION_FORMATS = (
+    "%d/%m/%Y %H:%M:%S %Z",
+    "%b %d %H:%M:%S %Y %Z",
+)
+
+
+def parse_cert_expiration_date(raw) -> datetime:
+    """Parse a certificate expiry from the JSON printed by get_cert_info_*.sh.
+
+    CryptoPro can put more than one ``Not valid after`` value in that field:
+    the certificate, the private key, or a neighbouring store entry. The
+    service stops working at the earliest of those instants.
+    """
+    text = str(raw or "").strip()
+    parsed = []
+    for line in text.splitlines():
+        candidate = " ".join(line.split())
+        if not candidate:
+            continue
+        moment = _parse_cert_expiration_line(candidate)
+        if moment is not None:
+            parsed.append(moment)
+    if not parsed:
+        raise CoreException(message="Failed to obtain certificate expiration date")
+    return min(parsed)
+
+
+def _parse_cert_expiration_line(candidate: str):
+    for fmt in _CERT_EXPIRATION_FORMATS:
+        try:
+            return datetime.strptime(candidate, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def cert_expiration_raw(cert_info: dict):
+    return (
+        cert_info.pop("expiry_date", None)
+        or cert_info.pop("exp_date", None)
+        or cert_info.pop("expiration_date", None)
+    )
+
+
 def cert_expiration_msg(cert, cert_info):
     issuer = cert_info["issuer"]
     subject = cert_info["subject"]
@@ -305,17 +349,8 @@ class HealthCheckUsecaseImpl(HealthCheckUsecase):
 
                     cert_info = json.loads(cert_info)
 
-                    expiration_date = cert_info.pop('expiry_date', None) or cert_info.pop('exp_date', None)
-                    if expiration_date:
-                        expiration_date = datetime.strptime(expiration_date, '%b %d %H:%M:%S %Y %Z')
-                    else:
-                        expiration_date = cert_info.pop('expiration_date', None)
-                        if expiration_date:
-                            expiration_date = datetime.strptime(expiration_date, '%d/%m/%Y %H:%M:%S %Z')
-                    if expiration_date:
-                        cert_info['expiration_date'] = expiration_date
-                    else:
-                        raise CoreException(message='Failed to obtain certificate expiration date')
+                    expiration_date = parse_cert_expiration_date(cert_expiration_raw(cert_info))
+                    cert_info['expiration_date'] = expiration_date
 
                     expiration_after = expiration_date - datetime.now()
                     if expiration_after.days <= 20:
